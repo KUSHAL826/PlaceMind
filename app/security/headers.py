@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hmac
 import secrets
-from flask import Flask, g, jsonify, request, session
+from urllib.parse import urlparse
+
+from flask import Flask, current_app, g, jsonify, request, session
 
 
 def ensure_csrf_token() -> str:
@@ -17,7 +19,17 @@ def ensure_csrf_token() -> str:
 
 
 def verify_csrf_token() -> bool:
-    """Verify CSRF token for state-changing requests."""
+    """Verify CSRF token and optional same-origin header for state-changing requests."""
+    origin = request.headers.get("Origin")
+    if origin:
+        parsed_origin = urlparse(origin)
+        parsed_host = urlparse(request.host_url)
+        if (
+            parsed_origin.scheme.lower() != parsed_host.scheme.lower()
+            or parsed_origin.netloc.lower() != parsed_host.netloc.lower()
+        ):
+            return False
+
     expected = session.get("_csrf_token")
     if not expected:
         return False
@@ -40,17 +52,16 @@ def register_security_hooks(app: Flask) -> None:
     def _csrf_guard():
         g.csrf_token = ensure_csrf_token()
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-            if request.path.startswith("/api/"):
-                if not verify_csrf_token():
-                    return (
-                        jsonify(
-                            {
-                                "error": "Invalid or missing CSRF token.",
-                                "code": "csrf_failed",
-                            }
-                        ),
-                        403,
-                    )
+            if not verify_csrf_token():
+                return (
+                    jsonify(
+                        {
+                            "error": "Invalid or missing CSRF token.",
+                            "code": "csrf_failed",
+                        }
+                    ),
+                    403,
+                )
 
     @app.after_request
     def _apply_security_headers(response):
@@ -60,6 +71,9 @@ def register_security_hooks(app: Flask) -> None:
         response.headers["Permissions-Policy"] = (
             "camera=(), microphone=(), geolocation=()"
         )
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        response.headers["X-Permitted-Cross-Domain-Policies"] = "none"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
             "script-src 'self' https://cdn.jsdelivr.net; "
@@ -71,6 +85,10 @@ def register_security_hooks(app: Flask) -> None:
             "object-src 'none'; "
             "base-uri 'self'"
         )
+        if current_app.config.get("APP_ENV") == "production" or request.is_secure:
+            response.headers["Strict-Transport-Security"] = (
+                "max-age=31536000; includeSubDomains"
+            )
         if request.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
             response.headers["Pragma"] = "no-cache"

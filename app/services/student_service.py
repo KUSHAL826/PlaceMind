@@ -17,7 +17,7 @@ from app.repositories import (
     StorageStore,
     utc_now_iso,
 )
-from app.security import hash_password
+from app.security import UnsafeURLError, hash_password, validate_external_url
 from app.services.batch_service import ServiceError
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -381,7 +381,13 @@ class StudentService:
             "portfolio_url",
         ):
             if text_key in payload:
-                updates[text_key] = str(payload.get(text_key) or "").strip()[:1000]
+                val = str(payload.get(text_key) or "").strip()[:1000]
+                if text_key in {"linkedin_url", "github_url", "portfolio_url"} and val:
+                    try:
+                        val = validate_external_url(val, field_name=text_key)
+                    except UnsafeURLError as exc:
+                        raise ServiceError(str(exc), 400) from exc
+                updates[text_key] = val
         for list_key in ("skills", "projects", "certifications", "internships"):
             if list_key in payload:
                 val = payload[list_key]

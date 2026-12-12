@@ -26,10 +26,16 @@ from app.security.headers import (
 )
 from app.security.rate_limit import RateLimiter
 from app.security.sanitizer import clean_text, html_to_plain_text, sanitize_html
+from app.security.url_guard import (
+    UnsafeURLError,
+    sanitize_request_base_url,
+    validate_external_url,
+)
 
 __all__ = [
     "FileValidationError",
     "RateLimiter",
+    "UnsafeURLError",
     "ValidatedFile",
     "clean_text",
     "clear_authenticated_session",
@@ -43,9 +49,11 @@ __all__ = [
     "require_auth",
     "require_student",
     "sanitize_html",
+    "sanitize_request_base_url",
     "set_authenticated_session",
     "validate_drive_document",
     "validate_excel_file",
+    "validate_external_url",
     "validate_logo_image",
     "validate_resume_file",
     "verify_csrf_token",

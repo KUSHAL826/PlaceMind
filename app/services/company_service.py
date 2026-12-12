@@ -10,7 +10,7 @@ from app.repositories import (
     RepositoryRegistry,
     StorageStore,
 )
-from app.security import validate_logo_image
+from app.security import UnsafeURLError, validate_external_url, validate_logo_image
 from app.services.batch_service import ServiceError
 
 
@@ -42,7 +42,13 @@ class CompanyService:
             "hr_phone",
         ):
             if key in payload:
-                cleaned[key] = str(payload.get(key) or "").strip()
+                val = str(payload.get(key) or "").strip()
+                if key == "website" and val:
+                    try:
+                        val = validate_external_url(val, field_name="Company website")
+                    except UnsafeURLError as exc:
+                        raise ServiceError(str(exc), 400) from exc
+                cleaned[key] = val
         if "status" in payload:
             st = str(payload["status"]).strip().lower()
             if st not in {"active", "archived"}:

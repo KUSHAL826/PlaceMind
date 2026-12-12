@@ -335,15 +335,15 @@
     wrap.innerHTML = students.length
       ? `<p><strong>${students.length}</strong> student(s) in batch <strong>${PM.escapeHtml(batch.name)}</strong>.</p>
          <div class="table-wrap"><table>
-           <thead><tr><th>USN</th><th>Name</th><th>Branch</th><th>CGPA</th><th>Backlogs</th><th>Activated</th></tr></thead>
+           <thead><tr><th>ID Card</th><th>USN</th><th>Name</th><th>Branch</th><th>CGPA</th><th>Backlogs</th></tr></thead>
            <tbody>${students.map((s) => `
              <tr>
+               <td>${PM.escapeHtml(s.id_card_number || s.usn)}</td>
                <td>${PM.escapeHtml(s.usn)}</td>
                <td>${PM.escapeHtml(s.full_name)}</td>
                <td>${PM.escapeHtml(s.branch)}</td>
                <td>${s.cgpa}</td>
                <td>${s.active_backlogs}</td>
-               <td>${s.is_activated ? "Yes" : "No"}</td>
              </tr>`).join("")}
            </tbody>
          </table></div>`

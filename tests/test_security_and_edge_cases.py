@@ -327,3 +327,105 @@ def test_missing_production_env_vars_rejected():
                 "SUPABASE_URL": "",
             }
         )
+
+
+def test_security_headers_present_on_web_and_api(app_instance, admin_client):
+    web_resp = admin_client.get("/")
+    assert web_resp.status_code == 200
+    assert web_resp.headers["X-Frame-Options"] == "DENY"
+    assert web_resp.headers["X-Content-Type-Options"] == "nosniff"
+    assert web_resp.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
+    assert "camera=()" in web_resp.headers["Permissions-Policy"]
+    assert web_resp.headers["Cross-Origin-Opener-Policy"] == "same-origin"
+    assert web_resp.headers["Cross-Origin-Resource-Policy"] == "same-origin"
+    assert web_resp.headers["X-Permitted-Cross-Domain-Policies"] == "none"
+    assert "frame-ancestors 'none'" in web_resp.headers["Content-Security-Policy"]
+
+    api_resp = admin_client.get("/api/admin/batches")
+    assert api_resp.status_code == 200
+    assert "no-store" in api_resp.headers["Cache-Control"]
+    assert api_resp.headers["Pragma"] == "no-cache"
+
+    https_resp = app_instance.test_client().get("/", base_url="https://placemind.example.com")
+    assert "max-age=31536000" in https_resp.headers["Strict-Transport-Security"]
+
+
+def test_csrf_blocks_missing_invalid_and_cross_origin(app_instance, admin_client):
+    raw = app_instance.test_client()
+    # Missing token
+    r_missing = raw.post("/api/auth/admin/login", json={"password": "x"})
+    assert r_missing.status_code == 403
+    assert r_missing.get_json()["code"] == "csrf_failed"
+
+    # Invalid token
+    raw.get("/api/auth/csrf")
+    r_bad = raw.post(
+        "/api/auth/admin/login",
+        json={"password": "x"},
+        headers={"X-CSRF-Token": "tampered-token"},
+    )
+    assert r_bad.status_code == 403
+
+    # Cross-origin request even with valid CSRF token
+    r_origin = admin_client.post(
+        "/api/admin/batches",
+        json={
+            "name": "2028-2029",
+            "academic_year": "2028-2029",
+            "graduation_year": 2029,
+            "start_year": 2025,
+            "end_year": 2029,
+        },
+        headers={"Origin": "https://evil.attacker.example"},
+    )
+    assert r_origin.status_code == 403
+
+
+def test_ssrf_and_unsafe_url_validation(app_instance, admin_client):
+    batch_id, _, _, drive_id = _setup_batch_company_jd_drive(admin_client)
+    _, st_client = _create_and_login_student(
+        app_instance, admin_client, batch_id, "1BY23CS088", "s88@bmsit.ac.in"
+    )
+
+    bad_urls = [
+        "http://127.0.0.1:8080/internal",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.5/admin",
+        "http://localhost:5000/api/admin",
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "https://user:pass@example.com/hook",
+    ]
+    for bad in bad_urls:
+        r_comp = admin_client.post(
+            "/api/admin/companies",
+            json={"name": f"Comp-{bad[:12]}", "website": bad},
+        )
+        assert r_comp.status_code == 400, f"Expected 400 for company website {bad}"
+
+        r_rnd = admin_client.post(
+            f"/api/admin/drives/{drive_id}/rounds",
+            json={"title": "Test Round", "assessment_link": bad},
+        )
+        assert r_rnd.status_code == 400, f"Expected 400 for assessment_link {bad}"
+
+        r_prof = st_client.put(
+            "/api/student/profile",
+            json={"github_url": bad},
+        )
+        assert r_prof.status_code == 400, f"Expected 400 for student github_url {bad}"
+
+    # Valid public HTTPS URL succeeds
+    ok_comp = admin_client.post(
+        "/api/admin/companies",
+        json={"name": "Safe Corp", "website": "https://safecorp.example.com"},
+    )
+    assert ok_comp.status_code == 201
+
+    # Host-header injection blocked in generated Google Form script
+    spoofed = admin_client.get(
+        "/api/admin/students/gform-script",
+        headers={"Host": "evil.com/path?x=1"},
+    )
+    assert spoofed.status_code == 200
+    assert "evil.com" not in spoofed.get_json()["script"]

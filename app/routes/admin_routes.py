@@ -5,7 +5,13 @@ from __future__ import annotations
 import io
 from flask import Blueprint, current_app, g, jsonify, request, send_file
 
-from app.security import FileValidationError, record_audit_log, require_admin, validate_excel_file
+from app.security import (
+    FileValidationError,
+    record_audit_log,
+    require_admin,
+    sanitize_request_base_url,
+    validate_excel_file,
+)
 from app.services.batch_service import ServiceError
 from app.services.student_service import (
     STANDARD_STUDENT_FIELDS,
@@ -255,9 +261,10 @@ def export_students():
 @admin_bp.get("/students/gform-script")
 @require_admin
 def get_student_gform_script():
-    base_url = request.host_url.rstrip("/")
+    base_url = sanitize_request_base_url(request.host_url)
+    api_url = f"{base_url}/api/public/batches" if base_url else ""
     script = _svcs()["students"].generate_google_form_script(
-        _cid(), api_batches_url=f"{base_url}/api/public/batches"
+        _cid(), api_batches_url=api_url
     )
     if request.args.get("download") == "1":
         return send_file(

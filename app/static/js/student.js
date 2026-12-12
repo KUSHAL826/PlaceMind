@@ -75,7 +75,7 @@
     state.college = college;
     $("student-auth-view").classList.add("hidden");
     $("student-app-view").classList.remove("hidden");
-    $("student-user-label").textContent = `${user.full_name} (${user.usn})`;
+    $("student-user-label").textContent = `${user.full_name} (${user.id_card_number || user.usn})`;
     if (college) $("student-college-name").textContent = college.name;
     await renderSection();
   }
@@ -142,6 +142,7 @@
       <div class="card">
         <h3 class="card-title" style="margin-bottom:12px;">Verified Academic Details (Placement-Cell Controlled)</h3>
         <div class="form-grid">
+          <div><strong>ID Card Number:</strong> ${PM.escapeHtml(s.id_card_number || s.usn)}</div>
           <div><strong>USN:</strong> ${PM.escapeHtml(s.usn)}</div>
           <div><strong>Full Name:</strong> ${PM.escapeHtml(s.full_name)}</div>
           <div><strong>Email:</strong> ${PM.escapeHtml(s.email)}</div>

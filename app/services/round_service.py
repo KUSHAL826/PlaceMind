@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.repositories import RepositoryRegistry, StorageStore, utc_now_iso
-from app.security import validate_drive_document
+from app.security import UnsafeURLError, validate_drive_document, validate_external_url
 from app.services.batch_service import ServiceError
 
 
@@ -53,6 +53,12 @@ class RoundService:
             "start_time": str(payload.get("start_time") or "").strip(),
             "venue": str(payload.get("venue") or "").strip(),
         }
+        raw_link = str(payload.get("assessment_link") or "").strip()
+        try:
+            safe_link = validate_external_url(raw_link, field_name="Assessment link")
+        except UnsafeURLError as exc:
+            raise ServiceError(str(exc), 400) from exc
+
         created = self.repos.rounds.create(
             college_id,
             {
@@ -64,7 +70,7 @@ class RoundService:
                 "end_time": str(payload.get("end_time") or "").strip(),
                 "venue": str(payload.get("venue") or "").strip(),
                 "instructions": str(payload.get("instructions") or "").strip(),
-                "assessment_link": str(payload.get("assessment_link") or "").strip(),
+                "assessment_link": safe_link,
                 "status": status,
                 "display_order": int(payload.get("display_order") or (existing_count + 1)),
                 "schedule_history": [history_entry],
@@ -104,6 +110,11 @@ class RoundService:
                 val = str(payload.get(key) or "").strip()
                 if key == "title" and not val:
                     raise ServiceError("Round title cannot be empty.")
+                if key == "assessment_link" and val:
+                    try:
+                        val = validate_external_url(val, field_name="Assessment link")
+                    except UnsafeURLError as exc:
+                        raise ServiceError(str(exc), 400) from exc
                 updates[key] = val
 
         if "round_date" in payload:
