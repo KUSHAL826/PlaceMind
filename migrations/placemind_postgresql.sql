@@ -559,6 +559,17 @@ BEGIN
     END LOOP;
 END $$;
 
+-- Grant backend service_role full privileges on public schema & tables
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+        GRANT USAGE ON SCHEMA public TO service_role;
+        GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO service_role;
+        GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO service_role;
+        GRANT ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public TO service_role;
+    END IF;
+END $$;
+
 -- =============================================================================
 -- Supabase Private Storage Buckets (ignored on standard non-Supabase PostgreSQL)
 -- =============================================================================
