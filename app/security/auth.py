@@ -1,9 +1,8 @@
-"""Session authentication, password hashing, OTP verification, and RBAC decorators."""
+"""Session authentication, password hashing, and RBAC decorators."""
 
 from __future__ import annotations
 
 import functools
-import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -22,16 +21,6 @@ def verify_password(password: str, password_hash: str | None) -> bool:
     if not password or not password_hash:
         return False
     return check_password_hash(password_hash, password)
-
-
-def generate_otp() -> str:
-    """Generate a 6-digit numeric OTP."""
-    return f"{secrets.randbelow(900000) + 100000}"
-
-
-def hash_otp(otp: str) -> str:
-    """Hash an OTP for storage so plaintext OTPs are never persisted."""
-    return hashlib.sha256(otp.strip().encode("utf-8")).hexdigest()
 
 
 def set_authenticated_session(
@@ -100,11 +89,7 @@ def get_current_session_user() -> dict[str, Any] | None:
 
     if role == "student":
         student = repos.students.get(college_id, user_id)
-        if (
-            not student
-            or student.get("status") != "active"
-            or not student.get("is_activated")
-        ):
+        if not student or student.get("status") != "active":
             clear_authenticated_session()
             return None
         return {
@@ -113,6 +98,7 @@ def get_current_session_user() -> dict[str, Any] | None:
             "college_id": student["college_id"],
             "email": student["email"],
             "full_name": student["full_name"],
+            "id_card_number": student.get("id_card_number", ""),
             "usn": student["usn"],
             "batch_id": student["batch_id"],
             "branch": student["branch"],

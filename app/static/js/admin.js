@@ -441,18 +441,19 @@
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button id="btn-add-student" class="btn btn-primary">+ Add Student</button>
               <button id="btn-import-students" class="btn btn-success">Import Excel / CSV</button>
+              <button id="btn-gform-script" class="btn btn-secondary">Generate Google Form</button>
               <button id="btn-export-students" class="btn btn-secondary">Export Excel</button>
             </div>
           </div>
           <div class="filter-bar">
-            <input id="st-search" type="search" placeholder="Search USN, name, email, branch..." value="${PM.escapeHtml(search)}" style="min-width:220px;">
+            <input id="st-search" type="search" placeholder="Search ID card, USN, name, email, branch..." value="${PM.escapeHtml(search)}" style="min-width:220px;">
             <input id="st-min-cgpa" type="number" step="0.1" placeholder="Min CGPA" value="${PM.escapeHtml(minCgpa)}" style="width:110px;">
             <input id="st-max-ab" type="number" placeholder="Max Backlogs" value="${PM.escapeHtml(maxBacklogs)}" style="width:130px;">
             <button id="st-filter-go" class="btn btn-secondary btn-sm">Filter</button>
           </div>
           ${students.length ? `
             <div class="table-wrap"><table>
-              <thead><tr><th>USN</th><th>Full Name</th><th>Batch</th><th>Branch</th><th>CGPA</th><th>Active Backlogs</th><th>Activated</th><th>Status</th><th>Actions</th></tr></thead>
+              <thead><tr><th>ID Card / USN</th><th>Full Name</th><th>Batch</th><th>Branch</th><th>CGPA</th><th>Active Backlogs</th><th>Status</th><th>Actions</th></tr></thead>
               <tbody id="student-tbody"></tbody>
             </table></div>
           ` : `<div class="empty-state">No students match the selected filters. Add students manually or import from Excel/CSV.</div>`}
@@ -461,6 +462,7 @@
 
       $("btn-add-student").addEventListener("click", () => openStudentModal(null, loadAndDraw));
       $("btn-import-students").addEventListener("click", () => openExcelImportWizard(loadAndDraw));
+      $("btn-gform-script").addEventListener("click", openGoogleFormModal);
       $("btn-export-students").addEventListener("click", () => {
         window.location.href = `/api/admin/students/export${queryParams({ search, min_cgpa: minCgpa, max_active_backlogs: maxBacklogs })}`;
       });
@@ -476,13 +478,12 @@
         for (const s of students) {
           const tr = document.createElement("tr");
           tr.innerHTML = `
-            <td><strong>${PM.escapeHtml(s.usn)}</strong></td>
+            <td><strong>${PM.escapeHtml(s.id_card_number || s.usn)}</strong><div style="font-size:0.75rem;color:var(--slate-500);">USN: ${PM.escapeHtml(s.usn)}</div></td>
             <td>${PM.escapeHtml(s.full_name)}<div style="font-size:0.78rem;color:var(--slate-500);">${PM.escapeHtml(s.email)}</div></td>
             <td>${PM.escapeHtml(s.batch_name)}</td>
             <td>${PM.escapeHtml(s.branch)}</td>
             <td>${s.cgpa}</td>
             <td>${s.active_backlogs}</td>
-            <td>${s.is_activated ? '<span class="badge badge-green">Yes</span>' : '<span class="badge badge-amber">Pending</span>'}</td>
             <td><span class="${PM.badgeClass(s.status)}">${PM.escapeHtml(s.status)}</span></td>
             <td style="white-space:nowrap;"></td>
           `;
@@ -504,6 +505,35 @@
       }
     }
     await loadAndDraw();
+  }
+
+  async function openGoogleFormModal() {
+    try {
+      const { script } = await PM.request("/api/admin/students/gform-script");
+      const wrap = document.createElement("div");
+      wrap.innerHTML = `
+        <p style="margin-top:0;font-size:0.88rem;color:var(--slate-600);">
+          This Google Apps Script creates a Google Form with your active batches from <strong>Batch Management</strong>.
+          Paste it at <a href="https://script.google.com" target="_blank" rel="noopener">script.google.com</a> and run <code>createPlaceMindStudentForm()</code>.
+        </p>
+        <textarea id="gform-code" rows="14" style="width:100%;font-family:monospace;font-size:0.8rem;" readonly></textarea>
+      `;
+      wrap.querySelector("#gform-code").value = script;
+      PM.openModal("Google Form Generator (.gs)", wrap, [
+        { label: "Download .gs", className: "btn btn-secondary", onClick: () => { window.location.href = "/api/admin/students/gform-script?download=1"; } },
+        {
+          label: "Copy Script",
+          className: "btn btn-primary",
+          onClick: async () => {
+            await navigator.clipboard.writeText(script);
+            PM.toast("Google Apps Script copied to clipboard", "success");
+          },
+        },
+        { label: "Close", className: "btn btn-secondary", onClick: PM.closeModal },
+      ]);
+    } catch (err) {
+      PM.toast(err.message, "error");
+    }
   }
 
   async function viewStudentDetail(studentId) {
@@ -541,7 +571,8 @@
             ${batches.map((b) => `<option value="${PM.escapeHtml(b.id)}" ${existing?.batch_id === b.id ? "selected" : ""}>${PM.escapeHtml(b.name)}</option>`).join("")}
           </select>
         </div>
-        <div class="form-group"><label>USN / Student ID <span class="req">*</span></label><input name="usn" required value="${PM.escapeHtml(existing?.usn || "")}"></div>
+        <div class="form-group"><label>ID Card Number (Main Password) <span class="req">*</span></label><input name="id_card_number" required value="${PM.escapeHtml(existing?.id_card_number || existing?.usn || "")}"></div>
+        <div class="form-group"><label>USN / Student ID</label><input name="usn" value="${PM.escapeHtml(existing?.usn || "")}"></div>
         <div class="form-group"><label>Full Name <span class="req">*</span></label><input name="full_name" required value="${PM.escapeHtml(existing?.full_name || "")}"></div>
         <div class="form-group"><label>Institutional Email <span class="req">*</span></label><input name="email" type="email" required value="${PM.escapeHtml(existing?.email || "")}"></div>
         <div class="form-group"><label>Date of Birth <span class="req">*</span></label><input name="dob" type="date" required value="${PM.escapeHtml(existing?.dob || "")}"></div>
@@ -1948,8 +1979,8 @@
         <p><strong>Gemini AI Configured:</strong> <span class="badge ${data.gemini_configured ? "badge-green" : "badge-amber"}">${data.gemini_configured ? `Yes (${PM.escapeHtml(data.gemini_model)})` : "API Key Not Set"}</span></p>
         <form id="settings-form" style="max-width:480px;margin-top:16px;">
           <div class="form-group">
-            <label>Placement Cell Contact Email</label>
-            <input id="set-email" value="${PM.escapeHtml(c.settings?.placement_email || "")}">
+            <label>Placement Cell Office Contact</label>
+            <input id="set-office" value="${PM.escapeHtml(c.settings?.placement_office || "")}">
           </div>
           <div class="form-group">
             <label>Data Retention Policy Note</label>
@@ -1965,7 +1996,7 @@
         method: "PUT",
         body: {
           settings: {
-            placement_email: $("set-email").value.trim(),
+            placement_office: $("set-office").value.trim(),
             retention_policy: $("set-retention").value.trim(),
           },
         },

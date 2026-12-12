@@ -14,64 +14,27 @@
         <span class="brand-badge">PM</span>
         <span>PlaceMind Student</span>
       </div>
-      <div class="auth-tabs">
-        <button id="tab-student-login" type="button" class="auth-tab active">Student Sign In</button>
-        <button id="tab-student-activate" type="button" class="auth-tab">Activate Account</button>
-      </div>
+      <p style="color:var(--slate-600);margin-top:0;font-size:0.88rem;">
+        Sign in using your placement-cell imported record (Email, Date of Birth, and ID Card Number).
+      </p>
 
       <div id="student-auth-error" class="alert alert-error hidden"></div>
-      <div id="student-auth-info" class="alert alert-info hidden"></div>
 
       <form id="student-login-form">
         <div class="form-group">
           <label for="st-login-email">Institutional Email <span class="req">*</span></label>
-          <input id="st-login-email" type="email" required autocomplete="username" placeholder="usn@bmsit.ac.in">
+          <input id="st-login-email" type="email" required autocomplete="username" placeholder="student@bmsit.ac.in">
         </div>
         <div class="form-group">
-          <label for="st-login-password">Password <span class="req">*</span></label>
-          <input id="st-login-password" type="password" required autocomplete="current-password">
+          <label for="st-login-dob">Date of Birth <span class="req">*</span></label>
+          <input id="st-login-dob" type="date" required>
         </div>
-        <button type="submit" class="btn btn-primary" style="width:100%;">Sign In</button>
+        <div class="form-group">
+          <label for="st-login-password">ID Card Number (Main Password) <span class="req">*</span></label>
+          <input id="st-login-password" type="password" required autocomplete="current-password" placeholder="Enter your ID card number">
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%;">Sign In to Student Portal</button>
       </form>
-
-      <div id="student-activate-box" class="hidden">
-        <form id="student-verify-form">
-          <p style="font-size:0.85rem;color:var(--slate-600);margin-top:0;">
-            Step 1: Verify your placement-cell record using institutional email, USN, and Date of Birth.
-          </p>
-          <div class="form-group">
-            <label for="st-act-email">Institutional Email <span class="req">*</span></label>
-            <input id="st-act-email" type="email" required>
-          </div>
-          <div class="form-group">
-            <label for="st-act-usn">USN / Student ID <span class="req">*</span></label>
-            <input id="st-act-usn" type="text" required placeholder="1BY23CS001">
-          </div>
-          <div class="form-group">
-            <label for="st-act-dob">Date of Birth <span class="req">*</span></label>
-            <input id="st-act-dob" type="date" required>
-          </div>
-          <button type="submit" class="btn btn-primary" style="width:100%;">Verify Identity</button>
-        </form>
-
-        <form id="student-otp-form" class="hidden" style="margin-top:16px;">
-          <p style="font-size:0.85rem;color:var(--slate-600);margin-top:0;">
-            Step 2: Set your permanent password to activate your account.
-          </p>
-          <input id="st-activation-token" type="hidden">
-          <div class="form-group">
-            <label for="st-new-pass">Permanent Password (min 8 chars) <span class="req">*</span></label>
-            <input id="st-new-pass" type="password" required minlength="8">
-          </div>
-          <div class="form-group">
-            <label style="display:flex;align-items:center;gap:8px;font-weight:400;">
-              <input id="st-consent" type="checkbox" checked required style="width:auto;">
-              I consent to placement cell processing of my academic &amp; resume data.
-            </label>
-          </div>
-          <button type="submit" class="btn btn-success" style="width:100%;">Activate &amp; Sign In</button>
-        </form>
-      </div>
 
       <div style="margin-top:16px;text-align:center;font-size:0.85rem;">
         <a href="/">Back to PlaceMind Home</a> &middot; <a href="/admin">Admin Portal</a>

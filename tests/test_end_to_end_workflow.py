@@ -51,13 +51,13 @@ def test_complete_24_step_placement_lifecycle(app_instance, admin_client):
         },
     ).get_json()["batch"]["id"]
 
-    # 4. Admin imports students via Excel into 2026-2027-BE
+    # 4. Admin imports students via Excel (including ID Card Number and Batch column) into 2026-2027-BE
     xlsx_bytes = make_students_xlsx(
         [
-            ["USN", "Full Name", "Institutional Email", "DOB", "Branch", "CGPA", "Active Backlogs"],
-            ["1BY23CS001", "Asha Rao", "asha@bmsit.ac.in", "2005-05-10", "CSE", 8.9, 0],
-            ["1BY23ME002", "Vikram M", "vikram@bmsit.ac.in", "2005-03-12", "MECH", 8.5, 0],
-            ["1BY23CS001", "Duplicate USN", "dup@bmsit.ac.in", "2005-01-01", "CSE", 7.0, 0],
+            ["ID Card Number", "USN", "Full Name", "Institutional Email", "DOB", "Batch", "Branch", "CGPA", "Active Backlogs"],
+            ["ID2027001", "1BY23CS001", "Asha Rao", "asha@bmsit.ac.in", "2005-05-10", "2026-2027-BE", "CSE", 8.9, 0],
+            ["ID2027002", "1BY23ME002", "Vikram M", "vikram@bmsit.ac.in", "2005-03-12", "2026-2027-BE", "MECH", 8.5, 0],
+            ["ID2027001", "1BY23CS001", "Duplicate ID", "dup@bmsit.ac.in", "2005-01-01", "2026-2027-BE", "CSE", 7.0, 0],
         ]
     )
     parse_resp = admin_client.post(
@@ -82,12 +82,21 @@ def test_complete_24_step_placement_lifecycle(app_instance, admin_client):
     assert imp["imported_count"] == 2
     assert imp["failed_count"] == 1
     asha = next(s for s in imp["imported"] if s["usn"] == "1BY23CS001")
+    assert asha["id_card_number"] == "ID2027001"
+
+    # Verify Google Form generator includes dynamic batch names
+    gf_resp = admin_client.get("/api/admin/students/gform-script")
+    assert gf_resp.status_code == 200
+    assert "2026-2027-BE" in gf_resp.get_json()["script"]
+    pub_batches = admin_client.get("/api/public/batches").get_json()["batches"]
+    assert any(b["name"] == "2026-2027-BE" for b in pub_batches)
 
     # Add a student in the other batch to test batch targeting
     admin_client.post(
         "/api/admin/students",
         json={
             "batch_id": other_batch_id,
+            "id_card_number": "ID2026099",
             "usn": "1BY22CS099",
             "full_name": "Senior Student",
             "email": "senior@bmsit.ac.in",
@@ -172,39 +181,25 @@ def test_complete_24_step_placement_lifecycle(app_instance, admin_client):
     assert drive_resp.status_code == 201
     drive_id = drive_resp.get_json()["drive"]["id"]
 
-    # 12-13. Student activates account via USN+DOB verification -> activation token -> password, logs in, and sees ONLY eligible drives
-    st_client = CsrfClient(app_instance.test_client())
-    v_resp = st_client.post(
-        "/api/auth/student/verify-identity",
-        json={"email": "asha@bmsit.ac.in", "usn": "1BY23CS001", "dob": "2005-05-10"},
+    # 12-13. Student logs in directly using Excel-imported email + dob + id_card_number (main password)
+    st_client = _login_student(
+        app_instance, "asha@bmsit.ac.in", "2005-05-10", "ID2027001"
     )
-    assert v_resp.status_code == 200
-    token = v_resp.get_json()["activation_token"]
-    act_resp = st_client.post(
-        "/api/auth/student/activate",
-        json={
-            "email": "asha@bmsit.ac.in",
-            "activation_token": token,
-            "password": "StudentSecurePassword!9",
-            "consent_accepted": True,
-        },
-    )
-    assert act_resp.status_code == 200
 
     drives_for_asha = st_client.get("/api/student/drives").get_json()["drives"]
     assert len(drives_for_asha) == 1
     assert drives_for_asha[0]["id"] == drive_id
 
     # Verify wrong-branch student (Vikram in MECH) sees 0 drives and cannot apply
-    vikram_client = _activate_and_login_student(
-        app_instance, "vikram@bmsit.ac.in", "1BY23ME002", "2005-03-12"
+    vikram_client = _login_student(
+        app_instance, "vikram@bmsit.ac.in", "2005-03-12", "ID2027002"
     )
     assert vikram_client.get("/api/student/drives").get_json()["drives"] == []
     assert vikram_client.post(f"/api/student/drives/{drive_id}/apply", json={}).status_code == 403
 
     # Verify wrong-batch student (Senior in 2025-2026) sees 0 drives and cannot apply
-    senior_client = _activate_and_login_student(
-        app_instance, "senior@bmsit.ac.in", "1BY22CS099", "2004-02-02"
+    senior_client = _login_student(
+        app_instance, "senior@bmsit.ac.in", "2004-02-02", "ID2026099"
     )
     assert senior_client.get("/api/student/drives").get_json()["drives"] == []
     assert senior_client.post(f"/api/student/drives/{drive_id}/apply", json={}).status_code == 403
@@ -319,22 +314,11 @@ def io_bytes(data: bytes):
     return io.BytesIO(data)
 
 
-def _activate_and_login_student(app_instance, email: str, usn: str, dob: str) -> CsrfClient:
+def _login_student(app_instance, email: str, dob: str, id_card_number: str) -> CsrfClient:
     c = CsrfClient(app_instance.test_client())
-    r1 = c.post(
-        "/api/auth/student/verify-identity",
-        json={"email": email, "usn": usn, "dob": dob},
+    r = c.post(
+        "/api/auth/student/login",
+        json={"email": email, "dob": dob, "id_card_number": id_card_number},
     )
-    assert r1.status_code == 200
-    token = r1.get_json()["activation_token"]
-    r2 = c.post(
-        "/api/auth/student/activate",
-        json={
-            "email": email,
-            "activation_token": token,
-            "password": "StudentPassword!123",
-            "consent_accepted": True,
-        },
-    )
-    assert r2.status_code == 200
+    assert r.status_code == 200
     return c

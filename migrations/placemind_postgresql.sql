@@ -62,11 +62,12 @@ CREATE TABLE IF NOT EXISTS batches (
 );
 CREATE INDEX IF NOT EXISTS idx_batches_college_status ON batches(college_id, status);
 
--- 4. Students
+-- 4. Students (Added by Placement Cell via Excel import / manual entry)
 CREATE TABLE IF NOT EXISTS students (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     college_id UUID NOT NULL REFERENCES colleges(id) ON DELETE RESTRICT,
     batch_id UUID NOT NULL REFERENCES batches(id) ON DELETE RESTRICT,
+    id_card_number TEXT NOT NULL,
     usn TEXT NOT NULL,
     full_name TEXT NOT NULL,
     email TEXT NOT NULL,
@@ -78,8 +79,8 @@ CREATE TABLE IF NOT EXISTS students (
     active_backlogs INTEGER NOT NULL DEFAULT 0 CHECK (active_backlogs >= 0),
     total_backlogs INTEGER NOT NULL DEFAULT 0 CHECK (total_backlogs >= 0),
     phone TEXT DEFAULT '',
-    password_hash TEXT,
-    is_activated BOOLEAN NOT NULL DEFAULT FALSE,
+    password_hash TEXT NOT NULL,
+    is_activated BOOLEAN NOT NULL DEFAULT TRUE,
     activated_at TIMESTAMPTZ,
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
     skills JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -93,27 +94,14 @@ CREATE TABLE IF NOT EXISTS students (
     consent_accepted_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (college_id, id_card_number),
     UNIQUE (college_id, usn),
     UNIQUE (college_id, email)
 );
 CREATE INDEX IF NOT EXISTS idx_students_college_batch ON students(college_id, batch_id);
 CREATE INDEX IF NOT EXISTS idx_students_branch_cgpa ON students(college_id, branch, cgpa);
 
--- 5. Student Activation Verification Tokens
-CREATE TABLE IF NOT EXISTS student_otp_tokens (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    college_id UUID NOT NULL REFERENCES colleges(id) ON DELETE CASCADE,
-    student_id UUID NOT NULL REFERENCES students(id) ON DELETE CASCADE,
-    otp_hash TEXT NOT NULL,
-    purpose TEXT NOT NULL DEFAULT 'activation' CHECK (purpose IN ('activation', 'password_reset')),
-    expires_at TIMESTAMPTZ NOT NULL,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    used_at TIMESTAMPTZ,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_student_otp_student ON student_otp_tokens(student_id, purpose);
-
--- 6. Companies
+-- 5. Companies
 CREATE TABLE IF NOT EXISTS companies (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     college_id UUID NOT NULL REFERENCES colleges(id) ON DELETE RESTRICT,
@@ -551,7 +539,7 @@ DECLARE
 BEGIN
     SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') INTO has_anon;
     FOREACH tbl IN ARRAY ARRAY[
-        'colleges', 'admin_users', 'batches', 'students', 'student_otp_tokens',
+        'colleges', 'admin_users', 'batches', 'students',
         'companies', 'job_descriptions', 'jd_versions', 'placement_drives',
         'drive_batches', 'drive_branches', 'drive_eligibility', 'resumes',
         'resume_analyses', 'applications', 'ai_assessments', 'drive_rounds',

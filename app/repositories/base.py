@@ -135,7 +135,6 @@ class RepositoryRegistry:
         self.admins = BaseRepository(db, "admin_users")
         self.batches = BaseRepository(db, "batches")
         self.students = BaseRepository(db, "students")
-        self.otp_tokens = AppendOnlyRepository(db, "student_otp_tokens")
         self.companies = BaseRepository(db, "companies")
         self.jds = BaseRepository(db, "job_descriptions")
         self.jd_versions = AppendOnlyRepository(db, "jd_versions")

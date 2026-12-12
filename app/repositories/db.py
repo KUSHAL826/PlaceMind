@@ -17,7 +17,6 @@ ALLOWED_TABLES = {
     "admin_users",
     "batches",
     "students",
-    "student_otp_tokens",
     "companies",
     "job_descriptions",
     "jd_versions",
@@ -206,6 +205,7 @@ CREATE TABLE IF NOT EXISTS students (
     id TEXT PRIMARY KEY,
     college_id TEXT NOT NULL REFERENCES colleges(id) ON DELETE RESTRICT,
     batch_id TEXT NOT NULL REFERENCES batches(id) ON DELETE RESTRICT,
+    id_card_number TEXT NOT NULL,
     usn TEXT NOT NULL,
     full_name TEXT NOT NULL,
     email TEXT NOT NULL,
@@ -217,8 +217,8 @@ CREATE TABLE IF NOT EXISTS students (
     active_backlogs INTEGER NOT NULL DEFAULT 0,
     total_backlogs INTEGER NOT NULL DEFAULT 0,
     phone TEXT DEFAULT '',
-    password_hash TEXT,
-    is_activated INTEGER NOT NULL DEFAULT 0,
+    password_hash TEXT NOT NULL,
+    is_activated INTEGER NOT NULL DEFAULT 1,
     activated_at TEXT,
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
     skills TEXT NOT NULL DEFAULT '[]',
@@ -232,20 +232,9 @@ CREATE TABLE IF NOT EXISTS students (
     consent_accepted_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    UNIQUE (college_id, id_card_number),
     UNIQUE (college_id, usn),
     UNIQUE (college_id, email)
-);
-
-CREATE TABLE IF NOT EXISTS student_otp_tokens (
-    id TEXT PRIMARY KEY,
-    college_id TEXT NOT NULL REFERENCES colleges(id) ON DELETE CASCADE,
-    student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
-    otp_hash TEXT NOT NULL,
-    purpose TEXT NOT NULL DEFAULT 'activation',
-    expires_at TEXT NOT NULL,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    used_at TEXT,
-    created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS companies (

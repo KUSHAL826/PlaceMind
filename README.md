@@ -52,7 +52,12 @@ Open `http://127.0.0.1:5000` for the portal switcher, `/admin` for the password-
 2. Configure environment secrets in Render (`FLASK_SECRET_KEY`, `ADMIN_PASSWORD`, `SUPABASE_URL`, `SUPABASE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `GEMINI_API_KEY`, `APP_ENV=production`, `DB_BACKEND=supabase`).
 3. Gunicorn starts with `gunicorn --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 120 run:app` and health checks `/api/health`.
 
-### 4. Admin Password CLI
+### 4. Student Google Form & Excel Login
+- Use [`scripts/create_student_gform.gs`](scripts/create_student_gform.gs) (or click **Generate Google Form** inside Admin -> Student Management) to create a Google Form whose **Batch** dropdown automatically pulls active batch names created in Batch Management.
+- Export Google Form responses as `.xlsx` and upload via **Student Management -> Import Excel / CSV**.
+- Students sign in on `/student` using their imported **Institutional Email**, **Date of Birth**, and **ID Card Number** (primary identifier & main password).
+
+### 5. Admin Password CLI
 To set or update the administrator password manually:
 ```powershell
 .\.venv\Scripts\python.exe scripts\init_admin.py --password "StrongPassword!"

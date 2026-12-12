@@ -252,6 +252,23 @@ def export_students():
     )
 
 
+@admin_bp.get("/students/gform-script")
+@require_admin
+def get_student_gform_script():
+    base_url = request.host_url.rstrip("/")
+    script = _svcs()["students"].generate_google_form_script(
+        _cid(), api_batches_url=f"{base_url}/api/public/batches"
+    )
+    if request.args.get("download") == "1":
+        return send_file(
+            io.BytesIO(script.encode("utf-8")),
+            mimetype="text/plain; charset=utf-8",
+            as_attachment=True,
+            download_name="create_student_gform.gs",
+        )
+    return jsonify({"script": script})
+
+
 @admin_bp.post("/students/import/parse")
 @require_admin
 def parse_student_import():

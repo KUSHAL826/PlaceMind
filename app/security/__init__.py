@@ -2,9 +2,7 @@
 
 from app.security.auth import (
     clear_authenticated_session,
-    generate_otp,
     get_current_session_user,
-    hash_otp,
     hash_password,
     record_audit_log,
     require_admin,
@@ -36,9 +34,7 @@ __all__ = [
     "clean_text",
     "clear_authenticated_session",
     "ensure_csrf_token",
-    "generate_otp",
     "get_current_session_user",
-    "hash_otp",
     "hash_password",
     "html_to_plain_text",
     "record_audit_log",

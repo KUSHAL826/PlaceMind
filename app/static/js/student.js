@@ -16,11 +16,7 @@
   const $ = (id) => document.getElementById(id);
 
   async function init() {
-    $("tab-student-login").addEventListener("click", () => switchAuthTab("login"));
-    $("tab-student-activate").addEventListener("click", () => switchAuthTab("activate"));
     $("student-login-form").addEventListener("submit", handleLogin);
-    $("student-verify-form").addEventListener("submit", handleVerifyIdentity);
-    $("student-otp-form").addEventListener("submit", handleActivate);
     $("student-logout-btn").addEventListener("click", handleLogout);
     $("student-menu-toggle").addEventListener("click", () => {
       $("student-sidebar").classList.toggle("open");
@@ -46,16 +42,6 @@
     }
   }
 
-  function switchAuthTab(tab) {
-    $("student-auth-error").classList.add("hidden");
-    $("student-auth-info").classList.add("hidden");
-    const isLogin = tab === "login";
-    $("tab-student-login").classList.toggle("active", isLogin);
-    $("tab-student-activate").classList.toggle("active", !isLogin);
-    $("student-login-form").classList.toggle("hidden", !isLogin);
-    $("student-activate-box").classList.toggle("hidden", isLogin);
-  }
-
   async function handleLogin(e) {
     e.preventDefault();
     const errEl = $("student-auth-error");
@@ -65,54 +51,8 @@
         method: "POST",
         body: {
           email: $("st-login-email").value.trim(),
-          password: $("st-login-password").value,
-        },
-      });
-      const me = await PM.request("/api/auth/me");
-      enterPortal(res.user, me.college);
-    } catch (err) {
-      errEl.textContent = err.message;
-      errEl.classList.remove("hidden");
-    }
-  }
-
-  async function handleVerifyIdentity(e) {
-    e.preventDefault();
-    const errEl = $("student-auth-error");
-    const infoEl = $("student-auth-info");
-    errEl.classList.add("hidden");
-    infoEl.classList.add("hidden");
-    try {
-      const res = await PM.request("/api/auth/student/verify-identity", {
-        method: "POST",
-        body: {
-          email: $("st-act-email").value.trim(),
-          usn: $("st-act-usn").value.trim(),
-          dob: $("st-act-dob").value,
-        },
-      });
-      $("st-activation-token").value = res.activation_token || "";
-      infoEl.textContent = res.message;
-      infoEl.classList.remove("hidden");
-      $("student-otp-form").classList.remove("hidden");
-    } catch (err) {
-      errEl.textContent = err.message;
-      errEl.classList.remove("hidden");
-    }
-  }
-
-  async function handleActivate(e) {
-    e.preventDefault();
-    const errEl = $("student-auth-error");
-    errEl.classList.add("hidden");
-    try {
-      const res = await PM.request("/api/auth/student/activate", {
-        method: "POST",
-        body: {
-          email: $("st-act-email").value.trim(),
-          activation_token: $("st-activation-token").value.trim(),
-          password: $("st-new-pass").value,
-          consent_accepted: $("st-consent").checked,
+          dob: $("st-login-dob").value,
+          id_card_number: $("st-login-password").value.trim(),
         },
       });
       const me = await PM.request("/api/auth/me");

@@ -63,11 +63,13 @@ def _setup_batch_company_jd_drive(admin_client):
     return batch_id, company_id, jd_id, drive_id
 
 
-def _create_and_activate_student(app_instance, admin_client, batch_id, usn, email):
+def _create_and_login_student(app_instance, admin_client, batch_id, usn, email):
+    id_card = f"CARD-{usn}"
     st_id = admin_client.post(
         "/api/admin/students",
         json={
             "batch_id": batch_id,
+            "id_card_number": id_card,
             "usn": usn,
             "full_name": f"Student {usn}",
             "email": email,
@@ -78,15 +80,11 @@ def _create_and_activate_student(app_instance, admin_client, batch_id, usn, emai
         },
     ).get_json()["student"]["id"]
     client = CsrfClient(app_instance.test_client())
-    v_resp = client.post(
-        "/api/auth/student/verify-identity",
-        json={"email": email, "usn": usn, "dob": "2005-01-15"},
+    resp = client.post(
+        "/api/auth/student/login",
+        json={"email": email, "dob": "2005-01-15", "id_card_number": id_card},
     )
-    token = v_resp.get_json()["activation_token"]
-    client.post(
-        "/api/auth/student/activate",
-        json={"email": email, "activation_token": token, "password": "Password!1234", "consent_accepted": True},
-    )
+    assert resp.status_code == 200
     return st_id, client
 
 
@@ -152,19 +150,30 @@ def test_unauthorized_admin_apis_and_csrf_protection(app_instance, admin_client)
 
     # Student attempting to call admin API -> 403
     batch_id, _, _, _ = _setup_batch_company_jd_drive(admin_client)
-    _, st_client = _create_and_activate_student(
+    _, st_client = _create_and_login_student(
         app_instance, admin_client, batch_id, "1BY23CS010", "s10@bmsit.ac.in"
     )
     assert st_client.get("/api/admin/batches").status_code == 403
     assert st_client.post("/api/admin/batches", json={"name": "hack"}).status_code == 403
 
+    # Wrong DOB or wrong ID card number rejected on student login
+    bad_client = CsrfClient(app_instance.test_client())
+    assert bad_client.post(
+        "/api/auth/student/login",
+        json={"email": "s10@bmsit.ac.in", "dob": "2000-01-01", "id_card_number": "CARD-1BY23CS010"},
+    ).status_code == 401
+    assert bad_client.post(
+        "/api/auth/student/login",
+        json={"email": "s10@bmsit.ac.in", "dob": "2005-01-15", "id_card_number": "WRONG-CARD"},
+    ).status_code == 401
+
 
 def test_cross_student_resume_access_and_profile_tampering_blocked(app_instance, admin_client):
     batch_id, _, _, drive_id = _setup_batch_company_jd_drive(admin_client)
-    _, st1 = _create_and_activate_student(
+    _, st1 = _create_and_login_student(
         app_instance, admin_client, batch_id, "1BY23CS011", "s11@bmsit.ac.in"
     )
-    _, st2 = _create_and_activate_student(
+    _, st2 = _create_and_login_student(
         app_instance, admin_client, batch_id, "1BY23CS012", "s12@bmsit.ac.in"
     )
 
@@ -192,7 +201,7 @@ def test_cross_student_resume_access_and_profile_tampering_blocked(app_instance,
 
 def test_invalid_excel_invalid_pdf_and_scanned_pdf(app_instance, admin_client):
     batch_id, _, _, _ = _setup_batch_company_jd_drive(admin_client)
-    _, st1 = _create_and_activate_student(
+    _, st1 = _create_and_login_student(
         app_instance, admin_client, batch_id, "1BY23CS020", "s20@bmsit.ac.in"
     )
 
@@ -237,10 +246,10 @@ def test_gemini_failure_isolation_in_bulk_screening(tmp_path):
         json={"password": "AdminStrongPassword!123"},
     )
     batch_id, _, _, drive_id = _setup_batch_company_jd_drive(admin)
-    _, st_ok = _create_and_activate_student(
+    _, st_ok = _create_and_login_student(
         app, admin, batch_id, "1BY23CS030", "ok@bmsit.ac.in"
     )
-    _, st_fail = _create_and_activate_student(
+    _, st_fail = _create_and_login_student(
         app, admin, batch_id, "1BY23CS031", "fail@bmsit.ac.in"
     )
 

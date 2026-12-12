@@ -123,10 +123,12 @@ def test_admin_semantic_search_api_end_to_end(app_instance, admin_client):
         ("1BY23CV102", "civil@bmsit.ac.in", "CIVIL", "AutoCAD structural analysis and concrete testing laboratory intern."),
     ]
     for usn, email, branch, resume_txt in students_spec:
+        id_card = f"ID-{usn}"
         admin_client.post(
             "/api/admin/students",
             json={
                 "batch_id": batch_id,
+                "id_card_number": id_card,
                 "usn": usn,
                 "full_name": f"Student {usn}",
                 "email": email,
@@ -137,19 +139,11 @@ def test_admin_semantic_search_api_end_to_end(app_instance, admin_client):
             },
         )
         sc = CsrfClient(app_instance.test_client())
-        vr = sc.post(
-            "/api/auth/student/verify-identity",
-            json={"email": email, "usn": usn, "dob": "2005-04-04"},
-        ).get_json()
-        sc.post(
-            "/api/auth/student/activate",
-            json={
-                "email": email,
-                "activation_token": vr["activation_token"],
-                "password": "StudentPassword!99",
-                "consent_accepted": True,
-            },
+        login_resp = sc.post(
+            "/api/auth/student/login",
+            json={"email": email, "dob": "2005-04-04", "id_card_number": id_card},
         )
+        assert login_resp.status_code == 200
         up = sc.post(
             "/api/student/resumes",
             data={"file": (io.BytesIO(make_pdf_bytes(resume_txt)), f"{usn}.pdf")},
