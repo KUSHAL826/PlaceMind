@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 from typing import Any, Type
 
-import fitz
+import pymupdf
 import pytest
 from openpyxl import Workbook
 
@@ -136,7 +136,7 @@ class DeterministicTestLLMGateway:
 
 def make_pdf_bytes(text: str) -> bytes:
     """Create a real valid PDF in memory via PyMuPDF."""
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page()
     if text:
         page.insert_text((72, 72), text)

@@ -6,7 +6,7 @@ import io
 from dataclasses import dataclass, field
 
 import docx
-import fitz  # PyMuPDF
+import pymupdf
 
 
 class ExtractionError(ValueError):
@@ -35,7 +35,7 @@ def extract_resume_text(content: bytes, mime_type: str) -> ExtractedDocument:
 
 def _extract_pdf(content: bytes) -> ExtractedDocument:
     try:
-        doc = fitz.open(stream=content, filetype="pdf")
+        doc = pymupdf.open(stream=content, filetype="pdf")
     except Exception as exc:
         raise ExtractionError(f"Corrupted or unreadable PDF: {exc}") from exc
 

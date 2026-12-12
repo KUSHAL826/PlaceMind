@@ -5,10 +5,22 @@ from __future__ import annotations
 import os
 from datetime import timedelta
 from pathlib import Path
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _normalize_supabase_url(raw_url: str) -> str:
+    """Normalize SUPABASE_URL to its base origin (https://<ref>.supabase.co)."""
+    cleaned = str(raw_url or "").strip().strip('"').strip("'")
+    if not cleaned:
+        return ""
+    parsed = urlparse(cleaned)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return cleaned.rstrip("/")
 
 
 class ConfigurationError(RuntimeError):
@@ -72,18 +84,26 @@ class Config:
         )
 
         # Supabase settings (strictly backend-only for service role key)
-        self.SUPABASE_URL: str = str(
-            overrides.get("SUPABASE_URL", os.environ.get("SUPABASE_URL", ""))
-        ).strip()
-        self.SUPABASE_KEY: str = str(
-            overrides.get("SUPABASE_KEY", os.environ.get("SUPABASE_KEY", ""))
-        ).strip()
-        self.SUPABASE_SERVICE_ROLE_KEY: str = str(
-            overrides.get(
-                "SUPABASE_SERVICE_ROLE_KEY",
-                os.environ.get("SUPABASE_SERVICE_ROLE_KEY", ""),
+        self.SUPABASE_URL: str = _normalize_supabase_url(
+            str(overrides.get("SUPABASE_URL", os.environ.get("SUPABASE_URL", "")))
+        )
+        self.SUPABASE_KEY: str = (
+            str(overrides.get("SUPABASE_KEY", os.environ.get("SUPABASE_KEY", "")))
+            .strip()
+            .strip('"')
+            .strip("'")
+        )
+        self.SUPABASE_SERVICE_ROLE_KEY: str = (
+            str(
+                overrides.get(
+                    "SUPABASE_SERVICE_ROLE_KEY",
+                    os.environ.get("SUPABASE_SERVICE_ROLE_KEY", ""),
+                )
             )
-        ).strip()
+            .strip()
+            .strip('"')
+            .strip("'")
+        )
 
         requested_backend = str(
             overrides.get("DB_BACKEND", os.environ.get("DB_BACKEND", "auto"))

@@ -429,3 +429,13 @@ def test_ssrf_and_unsafe_url_validation(app_instance, admin_client):
     )
     assert spoofed.status_code == 200
     assert "evil.com" not in spoofed.get_json()["script"]
+
+
+def test_supabase_url_normalization():
+    cfg = Config(
+        {
+            "APP_ENV": "testing",
+            "SUPABASE_URL": ' "https://abcxyz.supabase.co/rest/v1/" ',
+        }
+    )
+    assert cfg.SUPABASE_URL == "https://abcxyz.supabase.co"
