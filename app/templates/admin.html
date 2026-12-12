@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>PlaceMind — Placement Admin Portal</title>
+  <link rel="stylesheet" href="/static/css/styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div id="admin-auth-view" class="auth-container">
+    <div class="auth-card">
+      <div class="brand-mark" style="margin-bottom:14px;">
+        <span class="brand-badge">PM</span>
+        <span>PlaceMind Admin</span>
+      </div>
+      <p style="color:var(--slate-600);margin-top:0;font-size:0.9rem;">
+        Enter the Placement Cell administrator password to sign in.
+      </p>
+      <div id="admin-login-error" class="alert alert-error hidden"></div>
+      <form id="admin-login-form">
+        <div class="form-group">
+          <label for="admin-password">Admin Password <span class="req">*</span></label>
+          <input id="admin-password" type="password" required autocomplete="current-password" placeholder="Enter administrator password">
+        </div>
+        <button id="admin-login-btn" type="submit" class="btn btn-primary" style="width:100%;">
+          Sign In to Admin Portal
+        </button>
+      </form>
+      <div style="margin-top:16px;text-align:center;font-size:0.85rem;">
+        <a href="/">Back to PlaceMind Home</a> &middot; <a href="/student">Student Portal</a>
+      </div>
+    </div>
+  </div>
+
+  <div id="admin-app-view" class="app-shell hidden">
+    <aside id="admin-sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand-mark">
+          <span class="brand-badge">PM</span>
+          <span>PlaceMind</span>
+        </div>
+        <div id="admin-college-name" class="sidebar-subtitle">BMSIT Placement Cell</div>
+      </div>
+      <nav id="admin-nav" class="sidebar-nav">
+        <button class="nav-item active" data-section="dashboard">1. Dashboard</button>
+        <button class="nav-item" data-section="batches">2. Batch Management</button>
+        <button class="nav-item" data-section="students">3. Student Management</button>
+        <button class="nav-item" data-section="companies">4. Company Management</button>
+        <button class="nav-item" data-section="jds">5. JD Management</button>
+        <button class="nav-item" data-section="drives">6. Placement Drives</button>
+        <button class="nav-item" data-section="applications">7. Applications</button>
+        <button class="nav-item" data-section="ai_screening">8. AI Resume Screening</button>
+        <button class="nav-item" data-section="shortlisting">9. Shortlisting</button>
+        <button class="nav-item" data-section="rounds">10. Rounds &amp; Scheduling</button>
+        <button class="nav-item" data-section="documents">11. Documents &amp; Resources</button>
+        <button class="nav-item" data-section="offers">12. Student Selection &amp; Offers</button>
+        <button class="nav-item" data-section="analytics">13. Placement Analytics</button>
+        <button class="nav-item" data-section="notifications">14. Notifications</button>
+        <button class="nav-item" data-section="audit_logs">15. Audit Logs</button>
+        <button class="nav-item" data-section="settings">16. Settings</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div id="admin-user-label" style="color:var(--white);font-weight:600;"></div>
+        <button id="admin-logout-btn" class="btn btn-secondary btn-sm" style="margin-top:8px;width:100%;">
+          Sign Out
+        </button>
+      </div>
+    </aside>
+
+    <div class="main-area">
+      <header class="topbar">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <button id="admin-menu-toggle" class="btn btn-secondary btn-sm mobile-menu-btn">Menu</button>
+          <h1 id="admin-section-title" class="topbar-title">Dashboard</h1>
+        </div>
+        <div class="topbar-actions">
+          <select id="global-batch-filter" aria-label="Global Batch Filter">
+            <option value="">All Batches</option>
+          </select>
+          <select id="global-branch-filter" aria-label="Global Branch Filter">
+            <option value="">All Branches</option>
+          </select>
+          <button id="global-refresh-btn" class="btn btn-secondary btn-sm">Refresh</button>
+        </div>
+      </header>
+
+      <main id="admin-content" class="content-body"></main>
+    </div>
+  </div>
+
+  <script src="/static/js/api.js"></script>
+  <script src="/static/js/admin.js"></script>
+</body>
+</html>

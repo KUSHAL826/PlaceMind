@@ -1,0 +1,353 @@
+"""Applications and human-in-the-loop shortlisting service."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from app.repositories import DuplicateRecordError, RepositoryRegistry, utc_now_iso
+from app.services.batch_service import ServiceError
+
+
+class ApplicationService:
+    """Manages student drive applications, AI shortlist recommendations, and admin finalization."""
+
+    def __init__(
+        self,
+        repos: RepositoryRegistry,
+        drive_service: Any,
+        notification_service: Any = None,
+    ) -> None:
+        self.repos = repos
+        self.drive_service = drive_service
+        self.notification_service = notification_service
+
+    def apply_to_drive(
+        self,
+        college_id: str,
+        student_id: str,
+        drive_id: str,
+        resume_id: str | None = None,
+    ) -> dict[str, Any]:
+        student = self.repos.students.get(college_id, student_id)
+        if not student:
+            raise ServiceError("Student not found.", 404)
+        drive = self.drive_service.get_drive(college_id, drive_id)
+
+        existing = self.repos.applications.find_one(
+            college_id, {"drive_id": drive_id, "student_id": student_id}
+        )
+        if existing:
+            raise ServiceError("You have already applied to this placement drive.", 409)
+
+        elig = self.drive_service.evaluate_student_eligibility(
+            college_id, drive, student, check_deadline=True
+        )
+        if not elig["eligible"]:
+            raise ServiceError(
+                "You are not eligible to apply: " + "; ".join(elig["reasons"]),
+                403,
+            )
+
+        selected_resume_id = resume_id
+        if selected_resume_id:
+            res = self.repos.resumes.get(college_id, selected_resume_id)
+            if not res or res["student_id"] != student_id:
+                raise ServiceError("Selected resume does not belong to you.", 403)
+        else:
+            resumes = self.repos.resumes.list(
+                college_id, {"student_id": student_id}, order_by="uploaded_at", desc=True
+            )
+            primary = next((r for r in resumes if r.get("is_primary")), None) or (
+                resumes[0] if resumes else None
+            )
+            selected_resume_id = primary["id"] if primary else None
+
+        try:
+            app_row = self.repos.applications.create(
+                college_id,
+                {
+                    "drive_id": drive_id,
+                    "student_id": student_id,
+                    "resume_id": selected_resume_id,
+                    "eligibility_snapshot": elig,
+                    "is_eligible": True,
+                    "status": "applied",
+                    "ai_recommended": False,
+                    "admin_override": False,
+                    "override_reason": "",
+                    "applied_at": utc_now_iso(),
+                },
+            )
+        except DuplicateRecordError as exc:
+            raise ServiceError("Duplicate application.", 409) from exc
+        return app_row
+
+    def list_applications(
+        self,
+        college_id: str,
+        *,
+        drive_id: str | None = None,
+        batch_id: str | None = None,
+        branch: str | None = None,
+        status: str | None = None,
+        min_cgpa: float | None = None,
+        search: str = "",
+    ) -> list[dict[str, Any]]:
+        filters: dict[str, Any] = {}
+        if drive_id:
+            filters["drive_id"] = drive_id
+        if status:
+            filters["status"] = status
+
+        apps = self.repos.applications.list(
+            college_id, filters, order_by="applied_at", desc=True
+        )
+        students = {
+            s["id"]: s for s in self.repos.students.list(college_id, order_by=None)
+        }
+        batches = {
+            b["id"]: b["name"]
+            for b in self.repos.batches.list(college_id, order_by=None)
+        }
+        drives = {
+            d["id"]: d for d in self.repos.drives.list(college_id, order_by=None)
+        }
+        companies = {
+            c["id"]: c["name"]
+            for c in self.repos.companies.list(college_id, order_by=None)
+        }
+        assessments = {
+            (a["drive_id"], a["student_id"]): a
+            for a in self.repos.ai_assessments.list(college_id, order_by=None)
+        }
+        analyses_by_resume = {
+            ra["resume_id"]: ra
+            for ra in self.repos.resume_analyses.list(
+                college_id, order_by="created_at", desc=False
+            )
+        }
+
+        q = search.strip().lower()
+        upper_branch = branch.strip().upper() if branch else ""
+        enriched: list[dict[str, Any]] = []
+        for a in apps:
+            st = students.get(a["student_id"])
+            if not st:
+                continue
+            if batch_id and st.get("batch_id") != batch_id:
+                continue
+            if upper_branch and str(st.get("branch", "")).upper() != upper_branch:
+                continue
+            if min_cgpa is not None and float(st.get("cgpa", 0)) < float(min_cgpa):
+                continue
+
+            dr = drives.get(a["drive_id"], {})
+            comp_name = companies.get(dr.get("company_id", ""), "")
+            if q and q not in (
+                f"{st['usn']} {st['full_name']} {st['email']} {st['branch']} {dr.get('drive_name', '')} {comp_name}"
+            ).lower():
+                continue
+
+            ai = assessments.get((a["drive_id"], a["student_id"]))
+            qa = analyses_by_resume.get(a.get("resume_id") or "")
+            enriched.append(
+                {
+                    **a,
+                    "student_usn": st["usn"],
+                    "student_name": st["full_name"],
+                    "student_email": st["email"],
+                    "batch_id": st["batch_id"],
+                    "batch_name": batches.get(st["batch_id"], ""),
+                    "branch": st["branch"],
+                    "cgpa": st["cgpa"],
+                    "active_backlogs": st["active_backlogs"],
+                    "skills": st.get("skills", []),
+                    "drive_name": dr.get("drive_name", ""),
+                    "company_name": comp_name,
+                    "ats_score": ai["ats_score"] if ai else None,
+                    "resume_quality_score": qa["quality_score"] if qa else None,
+                    "matching_skills": ai.get("matching_skills", []) if ai else [],
+                    "missing_skills": ai.get("missing_skills", []) if ai else [],
+                }
+            )
+        return enriched
+
+    def get_shortlist_workspace(
+        self, college_id: str, drive_id: str, *, top_n: int | None = None
+    ) -> dict[str, Any]:
+        drive = self.drive_service.get_drive(college_id, drive_id)
+        apps = self.list_applications(college_id, drive_id=drive_id)
+
+        # Rank deterministically by ATS score desc, resume quality desc, CGPA desc
+        apps.sort(
+            key=lambda x: (
+                float(x["ats_score"] if x["ats_score"] is not None else -1),
+                float(
+                    x["resume_quality_score"]
+                    if x["resume_quality_score"] is not None
+                    else -1
+                ),
+                float(x.get("cgpa") or 0),
+            ),
+            reverse=True,
+        )
+        for idx, item in enumerate(apps, start=1):
+            item["rank"] = idx
+
+        all_students = self.repos.students.list(
+            college_id, {"status": "active"}, order_by=None
+        )
+        eligible_total = 0
+        ineligible_total = 0
+        for st in all_students:
+            if self.drive_service.evaluate_student_eligibility(
+                college_id, drive, st
+            )["eligible"]:
+                eligible_total += 1
+            else:
+                ineligible_total += 1
+
+        if top_n is not None and top_n > 0:
+            for item in apps:
+                is_rec = item["rank"] <= top_n
+                self.repos.applications.update_by_id(
+                    college_id,
+                    item["id"],
+                    {
+                        "ai_recommended": is_rec,
+                        "status": (
+                            "ai_shortlist_recommended"
+                            if is_rec and item["status"] in {"applied", "under_screening"}
+                            else item["status"]
+                        ),
+                    },
+                )
+                item["ai_recommended"] = is_rec
+
+        return {
+            "drive": drive,
+            "summary": {
+                "total_applicants": len(apps),
+                "eligible_students_pool": eligible_total,
+                "ineligible_students_pool": ineligible_total,
+                "admin_shortlisted": sum(
+                    1 for a in apps if a["status"] == "admin_shortlisted"
+                ),
+                "ai_recommended": sum(1 for a in apps if a.get("ai_recommended")),
+            },
+            "candidates": apps,
+        }
+
+    def update_candidate_shortlist(
+        self,
+        college_id: str,
+        application_id: str,
+        *,
+        decision: str,
+        override_reason: str = "",
+        admin_id: str | None = None,
+    ) -> dict[str, Any]:
+        app = self.repos.applications.get(college_id, application_id)
+        if not app:
+            raise ServiceError("Application not found.", 404)
+        if decision not in {"admin_shortlisted", "not_shortlisted"}:
+            raise ServiceError(
+                "Shortlist decision must be 'admin_shortlisted' or 'not_shortlisted'."
+            )
+        is_override = (
+            decision == "admin_shortlisted" and not app.get("ai_recommended")
+        ) or (decision == "not_shortlisted" and bool(app.get("ai_recommended")))
+        if is_override and not override_reason.strip():
+            raise ServiceError(
+                "An override reason is required when manually overriding AI recommendation."
+            )
+        updated = self.repos.applications.update_by_id(
+            college_id,
+            application_id,
+            {
+                "status": decision,
+                "admin_override": is_override,
+                "override_reason": override_reason.strip(),
+                "shortlisted_at": utc_now_iso(),
+                "shortlisted_by": admin_id,
+            },
+        )
+        return updated or app
+
+    def publish_shortlist(
+        self,
+        college_id: str,
+        drive_id: str,
+        *,
+        shortlisted_application_ids: list[str],
+        override_reasons: dict[str, str] | None = None,
+        admin_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Finalize and publish shortlist (AI never publishes official decisions independently)."""
+        drive = self.drive_service.get_drive(college_id, drive_id)
+        apps = self.repos.applications.list(
+            college_id, {"drive_id": drive_id}, order_by=None
+        )
+        selected_set = set(shortlisted_application_ids)
+        reasons_map = override_reasons or {}
+
+        shortlisted_count = 0
+        not_shortlisted_count = 0
+        for app in apps:
+            if app["status"] == "withdrawn":
+                continue
+            target_status = (
+                "admin_shortlisted"
+                if app["id"] in selected_set
+                else "not_shortlisted"
+            )
+            is_override = (
+                target_status == "admin_shortlisted" and not app.get("ai_recommended")
+            ) or (
+                target_status == "not_shortlisted" and bool(app.get("ai_recommended"))
+            )
+            self.repos.applications.update_by_id(
+                college_id,
+                app["id"],
+                {
+                    "status": target_status,
+                    "admin_override": is_override,
+                    "override_reason": str(
+                        reasons_map.get(app["id"], app.get("override_reason", ""))
+                    ).strip(),
+                    "shortlisted_at": utc_now_iso(),
+                    "shortlisted_by": admin_id,
+                },
+            )
+            if target_status == "admin_shortlisted":
+                shortlisted_count += 1
+            else:
+                not_shortlisted_count += 1
+
+            if self.notification_service:
+                st = self.repos.students.get(college_id, app["student_id"])
+                if st:
+                    title = (
+                        f"Shortlisted: {drive['company_name']} — {drive['drive_name']}"
+                        if target_status == "admin_shortlisted"
+                        else f"Application Update: {drive['company_name']} — {drive['drive_name']}"
+                    )
+                    msg = (
+                        "Congratulations! You have been shortlisted for the upcoming rounds. Check your Interview Prep & Schedule."
+                        if target_status == "admin_shortlisted"
+                        else "You were not shortlisted for this drive. View your private ATS compatibility & skill-gap feedback in your portal."
+                    )
+                    self.notification_service.notify_student(
+                        college_id,
+                        st,
+                        category="shortlist",
+                        title=title,
+                        message=msg,
+                        dedup_key=f"shortlist:{drive_id}:{target_status}",
+                    )
+
+        return {
+            "drive_id": drive_id,
+            "shortlisted_count": shortlisted_count,
+            "not_shortlisted_count": not_shortlisted_count,
+        }

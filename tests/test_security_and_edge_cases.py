@@ -1,0 +1,320 @@
+"""Security, negative validation, error handling, and edge-case tests."""
+
+from __future__ import annotations
+
+import io
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from app.config import Config, ConfigurationError
+from tests.conftest import (
+    CsrfClient,
+    DeterministicTestLLMGateway,
+    make_pdf_bytes,
+)
+
+
+def _setup_batch_company_jd_drive(admin_client):
+    batch_id = admin_client.post(
+        "/api/admin/batches",
+        json={
+            "name": "2026-2027",
+            "academic_year": "2026-2027",
+            "graduation_year": 2027,
+            "start_year": 2023,
+            "end_year": 2027,
+        },
+    ).get_json()["batch"]["id"]
+
+    company_id = admin_client.post(
+        "/api/admin/companies",
+        json={"name": "Beta Systems", "industry": "Cloud"},
+    ).get_json()["company"]["id"]
+
+    jd_id = admin_client.post(
+        "/api/admin/jds",
+        json={
+            "company_id": company_id,
+            "title": "Backend Engineer",
+            "role_name": "Backend Engineer",
+            "description_text": "Python and SQL engineering role.",
+            "required_skills": ["Python", "SQL"],
+            "min_cgpa": 7.0,
+            "max_active_backlogs": 0,
+            "eligible_branches": ["CSE"],
+            "status": "published",
+        },
+    ).get_json()["jd"]["id"]
+
+    drive_id = admin_client.post(
+        "/api/admin/drives",
+        json={
+            "company_id": company_id,
+            "jd_id": jd_id,
+            "drive_name": "Beta Drive 2027",
+            "batch_ids": [batch_id],
+            "branches": ["CSE"],
+            "min_cgpa": 7.0,
+            "max_active_backlogs": 0,
+            "status": "published",
+        },
+    ).get_json()["drive"]["id"]
+    return batch_id, company_id, jd_id, drive_id
+
+
+def _create_and_activate_student(app_instance, admin_client, batch_id, usn, email):
+    st_id = admin_client.post(
+        "/api/admin/students",
+        json={
+            "batch_id": batch_id,
+            "usn": usn,
+            "full_name": f"Student {usn}",
+            "email": email,
+            "dob": "2005-01-15",
+            "branch": "CSE",
+            "cgpa": 8.4,
+            "active_backlogs": 0,
+        },
+    ).get_json()["student"]["id"]
+    client = CsrfClient(app_instance.test_client())
+    v_resp = client.post(
+        "/api/auth/student/verify-identity",
+        json={"email": email, "usn": usn, "dob": "2005-01-15"},
+    )
+    token = v_resp.get_json()["activation_token"]
+    client.post(
+        "/api/auth/student/activate",
+        json={"email": email, "activation_token": token, "password": "Password!1234", "consent_accepted": True},
+    )
+    return st_id, client
+
+
+def test_duplicate_batch_and_unsafe_delete_blocked(admin_client):
+    batch_id = admin_client.post(
+        "/api/admin/batches",
+        json={
+            "name": "2027-2028",
+            "academic_year": "2027-2028",
+            "graduation_year": 2028,
+            "start_year": 2024,
+            "end_year": 2028,
+        },
+    ).get_json()["batch"]["id"]
+
+    dup = admin_client.post(
+        "/api/admin/batches",
+        json={
+            "name": "2027-2028",
+            "academic_year": "2027-2028",
+            "graduation_year": 2028,
+            "start_year": 2024,
+            "end_year": 2028,
+        },
+    )
+    assert dup.status_code == 409
+
+    # Attach a student to the batch -> deletion must fail with 409
+    admin_client.post(
+        "/api/admin/students",
+        json={
+            "batch_id": batch_id,
+            "usn": "1BY24CS001",
+            "full_name": "Test Student",
+            "email": "test24@bmsit.ac.in",
+            "dob": "2006-01-01",
+            "branch": "CSE",
+            "cgpa": 8.0,
+            "active_backlogs": 0,
+        },
+    )
+    del_resp = admin_client.delete(f"/api/admin/batches/{batch_id}")
+    assert del_resp.status_code == 409
+
+
+def test_jd_archive_when_referenced_by_drive(admin_client):
+    _, _, jd_id, _ = _setup_batch_company_jd_drive(admin_client)
+    res = admin_client.delete(f"/api/admin/jds/{jd_id}")
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["action"] == "archived"
+    assert body["jd"]["status"] == "archived"
+
+
+def test_unauthorized_admin_apis_and_csrf_protection(app_instance, admin_client):
+    # Unauthenticated request to admin API
+    anon = CsrfClient(app_instance.test_client())
+    assert anon.get("/api/admin/batches").status_code == 401
+
+    # Missing CSRF token on POST
+    raw = app_instance.test_client()
+    assert raw.post("/api/auth/admin/login", json={"password": "y"}).status_code == 403
+
+    # Student attempting to call admin API -> 403
+    batch_id, _, _, _ = _setup_batch_company_jd_drive(admin_client)
+    _, st_client = _create_and_activate_student(
+        app_instance, admin_client, batch_id, "1BY23CS010", "s10@bmsit.ac.in"
+    )
+    assert st_client.get("/api/admin/batches").status_code == 403
+    assert st_client.post("/api/admin/batches", json={"name": "hack"}).status_code == 403
+
+
+def test_cross_student_resume_access_and_profile_tampering_blocked(app_instance, admin_client):
+    batch_id, _, _, drive_id = _setup_batch_company_jd_drive(admin_client)
+    _, st1 = _create_and_activate_student(
+        app_instance, admin_client, batch_id, "1BY23CS011", "s11@bmsit.ac.in"
+    )
+    _, st2 = _create_and_activate_student(
+        app_instance, admin_client, batch_id, "1BY23CS012", "s12@bmsit.ac.in"
+    )
+
+    # Student 1 uploads a resume
+    up = st1.post(
+        "/api/student/resumes",
+        data={"file": (io.BytesIO(make_pdf_bytes("Python Developer Resume")), "r1.pdf")},
+        content_type="multipart/form-data",
+    )
+    assert up.status_code == 201
+    resume_id = up.get_json()["resume"]["id"]
+
+    # Student 2 cannot download or analyze Student 1's resume
+    assert st2.get(f"/api/student/resumes/{resume_id}/download").status_code == 403
+    assert st2.post(f"/api/student/resumes/{resume_id}/analyze").status_code == 404
+
+    # Student cannot tamper with academic CGPA or USN
+    tamper = st1.put("/api/student/profile", json={"cgpa": 9.99})
+    assert tamper.status_code == 403
+
+    # Duplicate application blocked
+    assert st1.post(f"/api/student/drives/{drive_id}/apply", json={}).status_code == 201
+    assert st1.post(f"/api/student/drives/{drive_id}/apply", json={}).status_code == 409
+
+
+def test_invalid_excel_invalid_pdf_and_scanned_pdf(app_instance, admin_client):
+    batch_id, _, _, _ = _setup_batch_company_jd_drive(admin_client)
+    _, st1 = _create_and_activate_student(
+        app_instance, admin_client, batch_id, "1BY23CS020", "s20@bmsit.ac.in"
+    )
+
+    # Invalid Excel upload
+    bad_xl = admin_client.post(
+        "/api/admin/students/import/parse",
+        data={"file": (io.BytesIO(b"not-an-excel-file"), "bad.xlsx")},
+        content_type="multipart/form-data",
+    )
+    assert bad_xl.status_code == 400
+
+    # Invalid/spoofed PDF magic bytes
+    bad_pdf = st1.post(
+        "/api/student/resumes",
+        data={"file": (io.BytesIO(b"not a pdf"), "fake.pdf")},
+        content_type="multipart/form-data",
+    )
+    assert bad_pdf.status_code == 400
+
+    # Scanned/blank PDF -> detected as ocr_required rather than fabricating text
+    scanned_pdf_bytes = make_pdf_bytes("")
+    scanned_up = st1.post(
+        "/api/student/resumes",
+        data={"file": (io.BytesIO(scanned_pdf_bytes), "scanned.pdf")},
+        content_type="multipart/form-data",
+    )
+    assert scanned_up.status_code == 201
+    res_obj = scanned_up.get_json()["resume"]
+    assert res_obj["ocr_required"] is True
+    assert res_obj["extraction_status"] == "ocr_required"
+
+    qa = st1.post(f"/api/student/resumes/{res_obj['id']}/analyze")
+    assert qa.status_code == 200
+    assert qa.get_json()["analysis"]["quality_score"] == 0
+
+
+def test_gemini_failure_isolation_in_bulk_screening(tmp_path):
+    app = _build_failing_ai_app(tmp_path)
+    admin = CsrfClient(app.test_client())
+    admin.post(
+        "/api/auth/admin/login",
+        json={"password": "AdminStrongPassword!123"},
+    )
+    batch_id, _, _, drive_id = _setup_batch_company_jd_drive(admin)
+    _, st_ok = _create_and_activate_student(
+        app, admin, batch_id, "1BY23CS030", "ok@bmsit.ac.in"
+    )
+    _, st_fail = _create_and_activate_student(
+        app, admin, batch_id, "1BY23CS031", "fail@bmsit.ac.in"
+    )
+
+    st_ok.post(
+        "/api/student/resumes",
+        data={
+            "file": (
+                io.BytesIO(
+                    make_pdf_bytes(
+                        "Experienced Python SQL Flask Backend Engineer with real campus projects"
+                    )
+                ),
+                "ok.pdf",
+            )
+        },
+        content_type="multipart/form-data",
+    )
+    st_fail.post(
+        "/api/student/resumes",
+        data={
+            "file": (
+                io.BytesIO(
+                    make_pdf_bytes(
+                        "TRIGGER_AI_FAILURE Experienced Python SQL Flask Backend Engineer with projects"
+                    )
+                ),
+                "fail.pdf",
+            )
+        },
+        content_type="multipart/form-data",
+    )
+    st_ok.post(f"/api/student/drives/{drive_id}/apply", json={})
+    st_fail.post(f"/api/student/drives/{drive_id}/apply", json={})
+
+    bulk = admin.post(f"/api/admin/drives/{drive_id}/ai-screen", json={"sync": True})
+    assert bulk.status_code == 200
+    job = bulk.get_json()["job"]
+    assert job["result"]["succeeded"] == 1
+    assert job["result"]["failed_count"] == 1
+
+
+def _build_failing_ai_app(tmp_path):
+    from app import create_app
+
+    return create_app(
+        config_overrides={
+            "APP_ENV": "testing",
+            "DB_BACKEND": "sqlite",
+            "SQLITE_PATH": str(tmp_path / "fail_test.db"),
+            "LOCAL_STORAGE_DIR": str(tmp_path / "fail_buckets"),
+            "FAISS_INDEX_DIR": str(tmp_path / "fail_faiss"),
+            "ADMIN_PASSWORD": "AdminStrongPassword!123",
+            "FLASK_SECRET_KEY": "test-secret-key-for-placemind-testing",
+        },
+        llm_gateway=DeterministicTestLLMGateway(fail_on_substring="TRIGGER_AI_FAILURE"),
+    )
+
+
+def test_expired_session_rejected(app_instance, admin_client):
+    with admin_client.raw.session_transaction() as sess:
+        sess["expires_at"] = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    resp = admin_client.get("/api/admin/batches")
+    assert resp.status_code == 401
+
+
+def test_missing_production_env_vars_rejected():
+    with pytest.raises(ConfigurationError):
+        Config({"APP_ENV": "production", "FLASK_SECRET_KEY": "short"})
+    with pytest.raises(ConfigurationError):
+        Config(
+            {
+                "APP_ENV": "production",
+                "FLASK_SECRET_KEY": "a_very_long_production_secret_key_value_12345",
+                "DB_BACKEND": "supabase",
+                "SUPABASE_URL": "",
+            }
+        )

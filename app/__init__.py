@@ -1,0 +1,161 @@
+"""Flask Application Factory for PlaceMind."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from flask import Flask, jsonify
+
+from app.ai.llm.gemini_client import GeminiLangChainGateway, LLMGateway
+from app.ai.vectorstore import FAISSVectorStoreManager
+from app.config import Config, load_environment
+from app.repositories import (
+    RepositoryRegistry,
+    create_database_store,
+    create_storage_store,
+)
+from app.routes import admin_bp, auth_bp, student_bp, web_bp
+from app.security import RateLimiter, hash_password, register_security_hooks
+from app.services import (
+    AnalyticsService,
+    ApplicationService,
+    BackgroundJobService,
+    BatchService,
+    CompanyService,
+    DriveService,
+    JDService,
+    NotificationService,
+    PlacementService,
+    RoundService,
+    StudentService,
+)
+from app.services.ai_service import AIService
+from app.services.resume_service import ResumeService
+
+DEFAULT_COLLEGE_CODE = "BMSIT"
+DEFAULT_COLLEGE_NAME = "BMS Institute of Technology & Management"
+
+
+def bootstrap_institution_and_admin(
+    repos: RepositoryRegistry, config: Config
+) -> dict[str, Any]:
+    """Ensure default institution exists and bootstrap password-only admin from ADMIN_PASSWORD."""
+    college = repos.colleges.get_by_code(DEFAULT_COLLEGE_CODE)
+    if not college:
+        college = repos.colleges.create(
+            {
+                "code": DEFAULT_COLLEGE_CODE,
+                "name": DEFAULT_COLLEGE_NAME,
+                "domain": "",
+                "settings": {"institution_name": DEFAULT_COLLEGE_NAME},
+                "is_active": True,
+            }
+        )
+
+    if config.ADMIN_PASSWORD:
+        admins = repos.admins.list(college["id"], order_by="created_at")
+        if not admins:
+            repos.admins.create(
+                college["id"],
+                {
+                    "email": "placement-admin",
+                    "full_name": "Placement Administrator",
+                    "password_hash": hash_password(config.ADMIN_PASSWORD),
+                    "role": "super_admin",
+                    "is_active": True,
+                },
+            )
+    return college
+
+
+def create_app(
+    config_overrides: dict[str, Any] | None = None,
+    *,
+    llm_gateway: LLMGateway | None = None,
+) -> Flask:
+    """Build and wire the PlaceMind Flask application."""
+    load_environment()
+    cfg = Config(config_overrides)
+
+    app = Flask(
+        __name__,
+        template_folder="templates",
+        static_folder="static",
+    )
+    app.config.update(cfg.to_flask_mapping())
+
+    db = create_database_store(cfg)
+    storage = create_storage_store(cfg)
+    repos = RepositoryRegistry(db)
+
+    bootstrap_institution_and_admin(repos, cfg)
+
+    gateway: LLMGateway = llm_gateway or GeminiLangChainGateway(
+        api_key=cfg.GEMINI_API_KEY,
+        model_name=cfg.GEMINI_MODEL,
+        embedding_model_name=cfg.GEMINI_EMBEDDING_MODEL,
+    )
+    faiss_manager = FAISSVectorStoreManager(
+        index_dir=cfg.FAISS_INDEX_DIR,
+        gateway=gateway,
+    )
+
+    notif_svc = NotificationService(repos)
+    job_svc = BackgroundJobService(repos)
+    batch_svc = BatchService(repos)
+    student_svc = StudentService(repos, storage)
+    company_svc = CompanyService(repos, storage)
+    jd_svc = JDService(repos, storage, notif_svc, faiss_manager=faiss_manager)
+    drive_svc = DriveService(repos, notif_svc)
+    round_svc = RoundService(repos, storage, notif_svc)
+    app_svc = ApplicationService(repos, drive_svc, notif_svc)
+    placement_svc = PlacementService(repos, notif_svc)
+    analytics_svc = AnalyticsService(repos, drive_svc)
+    resume_svc = ResumeService(repos, storage, faiss_manager=faiss_manager)
+    ai_svc = AIService(
+        repos,
+        storage,
+        gateway,
+        drive_svc,
+        job_svc,
+        faiss_manager=faiss_manager,
+    )
+
+    app.extensions["config_obj"] = cfg
+    app.extensions["db"] = db
+    app.extensions["storage"] = storage
+    app.extensions["repos"] = repos
+    app.extensions["faiss"] = faiss_manager
+    app.extensions["rate_limiter"] = RateLimiter()
+    app.extensions["services"] = {
+        "notifications": notif_svc,
+        "jobs": job_svc,
+        "batches": batch_svc,
+        "students": student_svc,
+        "companies": company_svc,
+        "jds": jd_svc,
+        "drives": drive_svc,
+        "rounds": round_svc,
+        "applications": app_svc,
+        "placements": placement_svc,
+        "analytics": analytics_svc,
+        "resumes": resume_svc,
+        "ai": ai_svc,
+    }
+
+    register_security_hooks(app)
+
+    app.register_blueprint(web_bp)
+    app.register_blueprint(auth_bp)
+    app.register_blueprint(admin_bp)
+    app.register_blueprint(student_bp)
+
+    @app.errorhandler(413)
+    def _payload_too_large(_exc):
+        return jsonify({"error": "Uploaded file exceeds maximum allowed size."}), 413
+
+    @app.errorhandler(404)
+    def _not_found(_exc):
+        return jsonify({"error": "Resource not found."}), 404
+
+    return app

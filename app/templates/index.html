@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>PlaceMind — Campus Placement Management Platform</title>
+  <link rel="stylesheet" href="/static/css/styles.css">
+</head>
+<body>
+  <div class="landing-shell">
+    <nav class="landing-nav">
+      <div class="brand-mark">
+        <span class="brand-badge">PM</span>
+        <span>PlaceMind</span>
+      </div>
+      <div>
+        <a href="/admin" class="btn btn-secondary btn-sm">Admin Portal</a>
+        <a href="/student" class="btn btn-primary btn-sm">Student Portal</a>
+      </div>
+    </nav>
+
+    <section class="landing-hero">
+      <h1>AI-Powered Campus Placement Lifecycle Platform</h1>
+      <p>
+        Built for BMS Institute of Technology &amp; Management (BMSIT) and multi-college placement cells.
+        Manage dynamic batches, student Excel imports, job descriptions, placement drives, LangGraph ATS screening,
+        human-in-the-loop shortlisting, offers, and placement analytics in one unified workspace.
+      </p>
+    </section>
+
+    <section class="portal-grid">
+      <div class="portal-card">
+        <div>
+          <h2>Placement Cell Admin Portal</h2>
+          <p>
+            Create and manage academic batches dynamically, import student records from Excel/CSV,
+            author and version job descriptions, launch targeted placement drives, run bulk LangGraph ATS
+            screening, publish approved shortlists, schedule rounds, record offers, and export analytics.
+          </p>
+        </div>
+        <a href="/admin" class="btn btn-primary">Open Placement Admin Portal</a>
+      </div>
+
+      <div class="portal-card">
+        <div>
+          <h2>Student Placement Portal</h2>
+          <p>
+            Activate your institutional account securely with USN, DOB, and email OTP.
+            Upload PDF/DOCX resumes, review AI resume quality &amp; ATS compatibility feedback,
+            apply to eligible placement drives, view round schedules, prepare for interviews, and track offers.
+          </p>
+        </div>
+        <a href="/student" class="btn btn-primary">Open Student Portal</a>
+      </div>
+    </section>
+  </div>
+</body>
+</html>

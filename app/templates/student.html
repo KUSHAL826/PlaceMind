@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>PlaceMind — Student Placement Portal</title>
+  <link rel="stylesheet" href="/static/css/styles.css">
+</head>
+<body>
+  <div id="student-auth-view" class="auth-container">
+    <div class="auth-card">
+      <div class="brand-mark" style="margin-bottom:14px;">
+        <span class="brand-badge">PM</span>
+        <span>PlaceMind Student</span>
+      </div>
+      <div class="auth-tabs">
+        <button id="tab-student-login" type="button" class="auth-tab active">Student Sign In</button>
+        <button id="tab-student-activate" type="button" class="auth-tab">Activate Account</button>
+      </div>
+
+      <div id="student-auth-error" class="alert alert-error hidden"></div>
+      <div id="student-auth-info" class="alert alert-info hidden"></div>
+
+      <form id="student-login-form">
+        <div class="form-group">
+          <label for="st-login-email">Institutional Email <span class="req">*</span></label>
+          <input id="st-login-email" type="email" required autocomplete="username" placeholder="usn@bmsit.ac.in">
+        </div>
+        <div class="form-group">
+          <label for="st-login-password">Password <span class="req">*</span></label>
+          <input id="st-login-password" type="password" required autocomplete="current-password">
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%;">Sign In</button>
+      </form>
+
+      <div id="student-activate-box" class="hidden">
+        <form id="student-verify-form">
+          <p style="font-size:0.85rem;color:var(--slate-600);margin-top:0;">
+            Step 1: Verify your placement-cell record using institutional email, USN, and Date of Birth.
+          </p>
+          <div class="form-group">
+            <label for="st-act-email">Institutional Email <span class="req">*</span></label>
+            <input id="st-act-email" type="email" required>
+          </div>
+          <div class="form-group">
+            <label for="st-act-usn">USN / Student ID <span class="req">*</span></label>
+            <input id="st-act-usn" type="text" required placeholder="1BY23CS001">
+          </div>
+          <div class="form-group">
+            <label for="st-act-dob">Date of Birth <span class="req">*</span></label>
+            <input id="st-act-dob" type="date" required>
+          </div>
+          <button type="submit" class="btn btn-primary" style="width:100%;">Verify Identity</button>
+        </form>
+
+        <form id="student-otp-form" class="hidden" style="margin-top:16px;">
+          <p style="font-size:0.85rem;color:var(--slate-600);margin-top:0;">
+            Step 2: Set your permanent password to activate your account.
+          </p>
+          <input id="st-activation-token" type="hidden">
+          <div class="form-group">
+            <label for="st-new-pass">Permanent Password (min 8 chars) <span class="req">*</span></label>
+            <input id="st-new-pass" type="password" required minlength="8">
+          </div>
+          <div class="form-group">
+            <label style="display:flex;align-items:center;gap:8px;font-weight:400;">
+              <input id="st-consent" type="checkbox" checked required style="width:auto;">
+              I consent to placement cell processing of my academic &amp; resume data.
+            </label>
+          </div>
+          <button type="submit" class="btn btn-success" style="width:100%;">Activate &amp; Sign In</button>
+        </form>
+      </div>
+
+      <div style="margin-top:16px;text-align:center;font-size:0.85rem;">
+        <a href="/">Back to PlaceMind Home</a> &middot; <a href="/admin">Admin Portal</a>
+      </div>
+    </div>
+  </div>
+
+  <div id="student-app-view" class="app-shell hidden">
+    <aside id="student-sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand-mark">
+          <span class="brand-badge">PM</span>
+          <span>PlaceMind</span>
+        </div>
+        <div id="student-college-name" class="sidebar-subtitle">Student Portal</div>
+      </div>
+      <nav id="student-nav" class="sidebar-nav">
+        <button class="nav-item active" data-section="overview">Overview</button>
+        <button class="nav-item" data-section="profile">Profile &amp; Academics</button>
+        <button class="nav-item" data-section="resumes">Resumes &amp; Quality AI</button>
+        <button class="nav-item" data-section="drives">Eligible Drives</button>
+        <button class="nav-item" data-section="applications">Applications &amp; AI Feedback</button>
+        <button class="nav-item" data-section="recommendations">Career Recommendations</button>
+        <button class="nav-item" data-section="offers">Offers &amp; Notifications</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div id="student-user-label" style="color:var(--white);font-weight:600;"></div>
+        <button id="student-logout-btn" class="btn btn-secondary btn-sm" style="margin-top:8px;width:100%;">
+          Sign Out
+        </button>
+      </div>
+    </aside>
+
+    <div class="main-area">
+      <header class="topbar">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <button id="student-menu-toggle" class="btn btn-secondary btn-sm mobile-menu-btn">Menu</button>
+          <h1 id="student-section-title" class="topbar-title">Overview</h1>
+        </div>
+        <div class="topbar-actions">
+          <button id="student-refresh-btn" class="btn btn-secondary btn-sm">Refresh</button>
+        </div>
+      </header>
+      <main id="student-content" class="content-body"></main>
+    </div>
+  </div>
+
+  <script src="/static/js/api.js"></script>
+  <script src="/static/js/student.js"></script>
+</body>
+</html>
