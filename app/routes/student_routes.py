@@ -37,6 +37,7 @@ def _handle_service_error(exc: ServiceError):
 def student_dashboard():
     cid = _cid()
     sid = _sid()
+    _svcs()["deadlines"].process_due_drives(cid)
     student = _svcs()["students"].get_student(cid, sid)
     eligible_drives = _svcs()["drives"].list_eligible_drives_for_student(cid, student)
     resumes = _svcs()["resumes"].list_student_resumes(cid, sid)
@@ -174,9 +175,28 @@ def get_eligible_drive_detail(drive_id: str):
 @student_bp.post("/drives/<drive_id>/apply")
 @require_student
 def apply_to_drive(drive_id: str):
-    data = request.get_json(silent=True) or {}
+    uploaded_files: dict[str, tuple[str, bytes, str]] = {}
+    if request.files:
+        for key, file_storage in request.files.items():
+            if not file_storage or not file_storage.filename:
+                continue
+            field_name = key[4:] if key.startswith("doc_") else key
+            uploaded_files[field_name] = (
+                file_storage.filename,
+                file_storage.read(),
+                file_storage.mimetype or "",
+            )
+        resume_id = request.form.get("resume_id") or None
+    else:
+        data = request.get_json(silent=True) or {}
+        resume_id = data.get("resume_id")
+
     app_row = _svcs()["applications"].apply_to_drive(
-        _cid(), _sid(), drive_id, resume_id=data.get("resume_id")
+        _cid(),
+        _sid(),
+        drive_id,
+        resume_id=resume_id,
+        uploaded_files=uploaded_files,
     )
     record_audit_log(
         college_id=_cid(),
@@ -189,6 +209,20 @@ def apply_to_drive(drive_id: str):
         details={"drive_id": drive_id},
     )
     return jsonify({"application": app_row}), 201
+
+
+@student_bp.get("/application-documents/<doc_id>/download")
+@require_student
+def student_download_app_document(doc_id: str):
+    doc, data = _svcs()["applications"].download_application_document(
+        _cid(), doc_id, requester_role="student", requester_id=_sid()
+    )
+    return send_file(
+        io.BytesIO(data),
+        mimetype=doc["mime_type"],
+        as_attachment=True,
+        download_name=doc["file_name"],
+    )
 
 
 @student_bp.get("/applications")
@@ -309,6 +343,7 @@ def list_offers():
 @student_bp.get("/notifications")
 @require_student
 def list_notifications():
+    _svcs()["deadlines"].process_due_drives(_cid())
     notifs = _repos().notifications.list(
         _cid(),
         {"recipient_type": "student", "recipient_id": _sid()},

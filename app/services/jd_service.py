@@ -9,6 +9,9 @@ from app.security import html_to_plain_text, sanitize_html, validate_drive_docum
 from app.services.batch_service import ServiceError
 
 
+VALID_DOC_TYPES = {"pdf", "word", "csv", "image"}
+
+
 def _parse_str_list(val: Any) -> list[str]:
     if val is None:
         return []
@@ -17,6 +20,38 @@ def _parse_str_list(val: Any) -> list[str]:
     if isinstance(val, str):
         return [x.strip() for x in val.split(",") if x.strip()]
     return []
+
+
+def _validate_required_documents(raw: Any) -> list[dict[str, Any]]:
+    if raw is None or raw == "":
+        return []
+    if not isinstance(raw, list):
+        raise ServiceError("Required documents must be a list of document fields.")
+    seen: set[str] = set()
+    cleaned: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ServiceError("Each required document entry must be an object.")
+        name = str(item.get("field_name") or "").strip()
+        if not name:
+            raise ServiceError("Document field name is required.")
+        key = name.lower()
+        if key in seen:
+            raise ServiceError(f"Duplicate required document field '{name}'.")
+        seen.add(key)
+        ftype = str(item.get("file_type") or "pdf").strip().lower()
+        if ftype not in VALID_DOC_TYPES:
+            raise ServiceError(
+                f"Invalid file type '{ftype}' for '{name}'. Allowed: pdf, word, csv, image."
+            )
+        cleaned.append(
+            {
+                "field_name": name,
+                "file_type": ftype,
+                "required": bool(item.get("required", True)),
+            }
+        )
+    return cleaned
 
 
 class JDService:
@@ -28,11 +63,16 @@ class JDService:
         storage: StorageStore | None = None,
         notification_service: Any = None,
         faiss_manager: Any = None,
+        drive_service: Any = None,
     ) -> None:
         self.repos = repos
         self.storage = storage
         self.notification_service = notification_service
         self.faiss_manager = faiss_manager
+        self.drive_service = drive_service
+
+    def set_drive_service(self, drive_service: Any) -> None:
+        self.drive_service = drive_service
 
     def _validate_jd(
         self, college_id: str, payload: dict[str, Any], *, partial: bool = False
@@ -157,6 +197,41 @@ class JDService:
             oc = str(payload.get("opportunity_category") or "Permanent job").strip()
             cleaned["opportunity_category"] = oc
 
+        if "required_documents" in payload:
+            cleaned["required_documents"] = _validate_required_documents(
+                payload.get("required_documents")
+            )
+        elif not partial:
+            cleaned["required_documents"] = []
+
+        if "submission_deadline" in payload:
+            dl = str(payload.get("submission_deadline") or "").strip()
+            cleaned["submission_deadline"] = dl or None
+
+        if "target_candidates_count" in payload:
+            raw_tc = payload.get("target_candidates_count")
+            if raw_tc in (None, ""):
+                cleaned["target_candidates_count"] = None
+            else:
+                try:
+                    tc = int(raw_tc)
+                except (TypeError, ValueError) as exc:
+                    raise ServiceError("Target candidates count must be an integer.") from exc
+                if tc < 1:
+                    raise ServiceError("Target candidates count must be at least 1.")
+                cleaned["target_candidates_count"] = tc
+
+        if "min_ats_relevance_score" in payload:
+            try:
+                rel = float(payload.get("min_ats_relevance_score") or 50.0)
+            except (TypeError, ValueError) as exc:
+                raise ServiceError("Minimum ATS relevance score must be numeric.") from exc
+            if rel < 0 or rel > 100:
+                raise ServiceError("Minimum ATS relevance score must be between 0 and 100.")
+            cleaned["min_ats_relevance_score"] = round(rel, 2)
+        elif not partial:
+            cleaned["min_ats_relevance_score"] = 50.0
+
         if "status" in payload:
             st = str(payload["status"]).strip().lower()
             if st not in {"draft", "published", "unpublished", "archived"}:
@@ -277,6 +352,10 @@ class JDService:
             college_id, created, 1, "Initial JD creation", created_by
         )
         self._index_jd_vectors(college_id, created)
+        if payload.get("sync_drive") and self.drive_service:
+            self.drive_service.ensure_synced_drive_for_jd(
+                college_id, created, created_by=created_by
+            )
         return self.get_jd(college_id, created["id"])
 
     def update_jd(
@@ -302,6 +381,14 @@ class JDService:
             college_id, updated, new_version, change_summary, changed_by
         )
         self._index_jd_vectors(college_id, updated)
+
+        if self.drive_service:
+            self.drive_service.sync_drives_from_jd(
+                college_id,
+                updated,
+                create_if_missing=bool(payload.get("sync_drive")),
+                created_by=changed_by,
+            )
 
         # Notify applicants if a published JD changed materially
         material_keys = {

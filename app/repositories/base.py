@@ -151,6 +151,8 @@ class RepositoryRegistry:
         self.ai_assessments = BaseRepository(db, "ai_assessments")
         self.rounds = BaseRepository(db, "drive_rounds")
         self.documents = AppendOnlyRepository(db, "drive_documents")
+        self.app_documents = AppendOnlyRepository(db, "application_documents")
+        self.app_documents.has_created_at = False
         self.placements = BaseRepository(db, "student_placements")
         self.offer_history = AppendOnlyRepository(db, "offer_history")
         self.offer_history.has_created_at = False

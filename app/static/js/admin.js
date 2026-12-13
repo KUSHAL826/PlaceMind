@@ -956,6 +956,15 @@
               await loadAndDraw();
             }),
             " ",
+            makeBtn("Sync Drive", "btn btn-primary btn-sm", async () => {
+              try {
+                await PM.request(`/api/admin/jds/${j.id}/sync-drive`, { method: "POST" });
+                PM.toast("Placement drive synced & eligible students notified", "success");
+                await loadGlobalFilters();
+                await loadAndDraw();
+              } catch (e) { PM.toast(e.message, "error"); }
+            }),
+            " ",
             makeBtn("Archive", "btn btn-warning btn-sm", async () => {
               await PM.request(`/api/admin/jds/${j.id}/status`, { method: "POST", body: { status: "archived" } });
               PM.toast("JD archived", "success");
@@ -985,6 +994,8 @@
       <p><strong>Type:</strong> ${PM.escapeHtml(jd.employment_type)} (${PM.escapeHtml(jd.opportunity_category)}) &middot; <strong>CTC:</strong> ${PM.escapeHtml(jd.package_ctc || "-")} &middot; <strong>Min CGPA:</strong> ${jd.min_cgpa}</p>
       <p><strong>Required Skills:</strong> ${PM.escapeHtml((jd.required_skills || []).join(", ") || "-")}</p>
       <p><strong>Preferred Skills:</strong> ${PM.escapeHtml((jd.preferred_skills || []).join(", ") || "-")}</p>
+      <p><strong>Submission Deadline:</strong> ${PM.escapeHtml(jd.submission_deadline || "Not set")} &middot; <strong>Target Candidates:</strong> ${PM.escapeHtml(jd.target_candidates_count ?? "-")} &middot; <strong>Min ATS Relevance:</strong> ${jd.min_ats_relevance_score ?? 50}%</p>
+      <p><strong>Required Student Documents:</strong> ${PM.escapeHtml((jd.required_documents || []).map((d) => `${d.field_name} (${d.file_type}${d.required ? ", required" : ""})`).join(", ") || "None")}</p>
       <hr>
       <h4>Job Description</h4>
       <div id="jd-desc-render"></div>
@@ -1042,6 +1053,22 @@
             ${["draft", "published", "unpublished", "archived"].map((s) => `<option value="${s}" ${(existing?.status || "draft") === s ? "selected" : ""}>${s}</option>`).join("")}
           </select>
         </div>
+        <div class="form-group"><label>Submission Deadline (Date &amp; Time)</label><input name="submission_deadline" type="datetime-local" value="${PM.escapeHtml((existing?.submission_deadline || "").slice(0, 16))}"></div>
+        <div class="form-group"><label>Target Candidates to Select (Top N)</label><input name="target_candidates_count" type="number" min="1" placeholder="e.g. 10" value="${PM.escapeHtml(existing?.target_candidates_count ?? "")}"></div>
+        <div class="form-group"><label>Min ATS Relevance Score (%)</label><input name="min_ats_relevance_score" type="number" min="0" max="100" step="1" value="${PM.escapeHtml(existing?.min_ats_relevance_score ?? "50")}"></div>
+        <div class="form-group full">
+          <label style="display:flex;align-items:center;gap:8px;">
+            <input type="checkbox" name="sync_drive" ${!existing || existing.drive_count > 0 ? "checked" : ""} style="width:auto;">
+            <span>Synchronize with Placement Drive &amp; notify eligible students</span>
+          </label>
+        </div>
+        <div class="form-group full">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <label style="margin:0;">Required Student Documents (Dynamic Fields)</label>
+            <button type="button" id="jd-add-doc-btn" class="btn btn-secondary btn-sm">+ Add Document Field</button>
+          </div>
+          <div id="jd-docs-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </div>
         <div class="form-group full"><label>Required Skills (comma-separated)</label><input name="required_skills" placeholder="Python, SQL, Flask, LangChain" value="${PM.escapeHtml((existing?.required_skills || []).join(", "))}"></div>
         <div class="form-group full"><label>Preferred Skills (comma-separated)</label><input name="preferred_skills" placeholder="Docker, AWS" value="${PM.escapeHtml((existing?.preferred_skills || []).join(", "))}"></div>
         <div class="form-group full">
@@ -1080,6 +1107,28 @@
       });
     });
 
+    const docsList = form.querySelector("#jd-docs-list");
+    function addDocRow(doc = { field_name: "", file_type: "pdf", required: true }) {
+      const row = document.createElement("div");
+      row.className = "jd-doc-row";
+      row.style.cssText = "display:flex;gap:8px;align-items:center;flex-wrap:wrap;";
+      row.innerHTML = `
+        <input type="text" class="jd-doc-name" placeholder="Field name (e.g. Resume, Photo)" value="${PM.escapeHtml(doc.field_name || "")}" style="flex:2;min-width:160px;">
+        <select class="jd-doc-type" style="flex:1;min-width:120px;">
+          <option value="pdf" ${doc.file_type === "pdf" ? "selected" : ""}>PDF (.pdf)</option>
+          <option value="word" ${doc.file_type === "word" ? "selected" : ""}>Word (.doc/.docx)</option>
+          <option value="csv" ${doc.file_type === "csv" ? "selected" : ""}>CSV (.csv)</option>
+          <option value="image" ${doc.file_type === "image" ? "selected" : ""}>Image / Photo</option>
+        </select>
+        <label style="display:flex;align-items:center;gap:4px;font-weight:400;"><input type="checkbox" class="jd-doc-req" ${doc.required !== false ? "checked" : ""} style="width:auto;"> Required</label>
+        <button type="button" class="btn btn-danger btn-sm jd-doc-del">Remove</button>
+      `;
+      row.querySelector(".jd-doc-del").addEventListener("click", () => row.remove());
+      docsList.appendChild(row);
+    }
+    (existing?.required_documents || []).forEach(addDocRow);
+    form.querySelector("#jd-add-doc-btn").addEventListener("click", () => addDocRow());
+
     PM.openModal(existing ? `Edit JD: ${existing.title}` : "Add New Job Description", form, [
       { label: "Cancel", className: "btn btn-secondary", onClick: PM.closeModal },
       {
@@ -1092,6 +1141,14 @@
           const payload = Object.fromEntries(fd.entries());
           delete payload.jd_batch_ids;
           payload.eligible_batch_ids = Array.from(form.querySelectorAll('input[name="jd_batch_ids"]:checked')).map((c) => c.value);
+          payload.sync_drive = Boolean(form.querySelector('input[name="sync_drive"]')?.checked);
+          payload.required_documents = Array.from(docsList.querySelectorAll(".jd-doc-row"))
+            .map((r) => ({
+              field_name: r.querySelector(".jd-doc-name").value.trim(),
+              file_type: r.querySelector(".jd-doc-type").value,
+              required: r.querySelector(".jd-doc-req").checked,
+            }))
+            .filter((d) => d.field_name);
           payload.description_html = rte.innerHTML;
           payload.description_text = rte.innerText.trim();
 
@@ -1132,9 +1189,14 @@
             <input id="drv-search" type="search" placeholder="Search drive, company, JD..." value="${PM.escapeHtml(search)}" style="min-width:240px;">
             <button id="drv-search-go" class="btn btn-secondary btn-sm">Search</button>
           </div>
+          ${drives.filter((d) => d.deadline_selection_report?.has_irrelevant_selections).map((d) => `
+            <div class="alert alert-warning">
+              <strong>Relevance Alert (${PM.escapeHtml(d.drive_name)}):</strong> ${PM.escapeHtml(d.deadline_selection_report.warning_message)}
+            </div>
+          `).join("")}
           ${drives.length ? `
             <div class="table-wrap"><table>
-              <thead><tr><th>Drive</th><th>Company / JD</th><th>Targeted Batches</th><th>Branches</th><th>Min CGPA</th><th>Applicants</th><th>Status</th><th>Actions</th></tr></thead>
+              <thead><tr><th>Drive</th><th>Company / JD</th><th>Targeted Batches</th><th>Deadline / Target</th><th>Min CGPA</th><th>Applicants</th><th>Status</th><th>Actions</th></tr></thead>
               <tbody id="drv-tbody"></tbody>
             </table></div>
           ` : `<div class="empty-state">No placement drives yet. Create a drive linked to an existing JD and select eligible batches.</div>`}
@@ -1151,7 +1213,7 @@
             <td><strong>${PM.escapeHtml(d.drive_name)}</strong><div style="font-size:0.75rem;color:var(--slate-500);">${PM.escapeHtml(d.drive_date || "Date TBA")}</div></td>
             <td>${PM.escapeHtml(d.company_name)}<div style="font-size:0.75rem;color:var(--slate-500);">${PM.escapeHtml(d.jd_title)}</div></td>
             <td>${PM.escapeHtml((d.batch_names || []).join(", "))}</td>
-            <td>${PM.escapeHtml((d.branches || []).join(", ") || "All")}</td>
+            <td>${PM.escapeHtml((d.application_deadline || "-").slice(0, 16))}<div style="font-size:0.75rem;color:var(--slate-500);">Target: ${PM.escapeHtml(d.openings_count ?? "-")}</div></td>
             <td>${d.min_cgpa}</td>
             <td>${d.applicant_count}</td>
             <td><span class="${PM.badgeClass(d.status)}">${PM.escapeHtml(d.status)}</span></td>
@@ -1170,6 +1232,14 @@
               PM.toast(`Drive ${nextPub}`, "success");
               await loadGlobalFilters();
               await loadAndDraw();
+            }),
+            " ",
+            makeBtn("Run Deadline Selection", "btn btn-primary btn-sm", async () => {
+              try {
+                const { report } = await PM.request(`/api/admin/drives/${d.id}/process-deadline`, { method: "POST", body: { force: true } });
+                PM.toast(report.warning_message || "Deadline selection processed", report.has_irrelevant_selections ? "info" : "success");
+                await loadAndDraw();
+              } catch (e) { PM.toast(e.message, "error"); }
             }),
             " ",
             makeBtn(d.status === "applications_closed" ? "Reopen" : "Close Apps", "btn btn-warning btn-sm", async () => {
@@ -1475,10 +1545,17 @@
       const ws = await PM.request(`/api/admin/drives/${selectedDrive}/shortlist`);
       const sum = ws.summary;
       const cands = ws.candidates;
+      const dReport = ws.drive?.deadline_selection_report;
 
       container.innerHTML = `
         <div class="card">
           <div class="card-header"><h3 class="card-title">Human-in-the-Loop Shortlisting</h3></div>
+          ${dReport && dReport.processed_at ? `
+            <div class="alert ${dReport.has_irrelevant_selections ? "alert-warning" : "alert-info"}">
+              <strong>Deadline Auto-Selection Report:</strong> ${PM.escapeHtml(dReport.warning_message || "")}
+              ${(dReport.irrelevant_selected_candidates || []).length ? `<div style="margin-top:6px;font-size:0.82rem;">Low-relevance selected: ${dReport.irrelevant_selected_candidates.map((c) => `${PM.escapeHtml(c.usn)} (${PM.escapeHtml(c.full_name)}, ${c.ats_score}%)`).join(", ")}</div>` : ""}
+            </div>
+          ` : ""}
           <div class="filter-bar">
             <select id="sl-drive-sel">
               ${drives.map((d) => `<option value="${PM.escapeHtml(d.id)}" ${d.id === selectedDrive ? "selected" : ""}>${PM.escapeHtml(d.company_name)} — ${PM.escapeHtml(d.drive_name)}</option>`).join("")}

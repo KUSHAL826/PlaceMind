@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from typing import Any
 
 from flask import Flask, jsonify
@@ -22,6 +24,7 @@ from app.services import (
     BackgroundJobService,
     BatchService,
     CompanyService,
+    DeadlineService,
     DriveService,
     JDService,
     NotificationService,
@@ -107,8 +110,9 @@ def create_app(
     company_svc = CompanyService(repos, storage)
     jd_svc = JDService(repos, storage, notif_svc, faiss_manager=faiss_manager)
     drive_svc = DriveService(repos, notif_svc)
+    jd_svc.set_drive_service(drive_svc)
     round_svc = RoundService(repos, storage, notif_svc)
-    app_svc = ApplicationService(repos, drive_svc, notif_svc)
+    app_svc = ApplicationService(repos, drive_svc, notif_svc, storage=storage)
     placement_svc = PlacementService(repos, notif_svc)
     analytics_svc = AnalyticsService(repos, drive_svc)
     resume_svc = ResumeService(repos, storage, faiss_manager=faiss_manager)
@@ -120,6 +124,7 @@ def create_app(
         job_svc,
         faiss_manager=faiss_manager,
     )
+    deadline_svc = DeadlineService(repos, drive_svc, ai_svc, notif_svc)
 
     app.extensions["config_obj"] = cfg
     app.extensions["db"] = db
@@ -141,7 +146,23 @@ def create_app(
         "analytics": analytics_svc,
         "resumes": resume_svc,
         "ai": ai_svc,
+        "deadlines": deadline_svc,
     }
+
+    if cfg.APP_ENV != "testing":
+        def _deadline_loop() -> None:
+            while True:
+                time.sleep(30)
+                try:
+                    deadline_svc.process_due_drives()
+                except Exception:
+                    pass
+
+        threading.Thread(
+            target=_deadline_loop,
+            daemon=True,
+            name="placemind-deadline-watcher",
+        ).start()
 
     register_security_hooks(app)
 

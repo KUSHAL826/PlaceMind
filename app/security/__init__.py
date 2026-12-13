@@ -18,6 +18,7 @@ from app.security.file_validation import (
     validate_excel_file,
     validate_logo_image,
     validate_resume_file,
+    validate_typed_student_document,
 )
 from app.security.headers import (
     ensure_csrf_token,
@@ -56,6 +57,7 @@ __all__ = [
     "validate_external_url",
     "validate_logo_image",
     "validate_resume_file",
+    "validate_typed_student_document",
     "verify_csrf_token",
     "verify_password",
 ]

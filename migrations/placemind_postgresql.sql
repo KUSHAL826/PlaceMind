@@ -147,6 +147,10 @@ CREATE TABLE IF NOT EXISTS job_descriptions (
     internship_stipend TEXT DEFAULT '',
     internship_duration TEXT DEFAULT '',
     additional_requirements TEXT DEFAULT '',
+    required_documents JSONB NOT NULL DEFAULT '[]'::jsonb,
+    submission_deadline TIMESTAMPTZ,
+    target_candidates_count INTEGER,
+    min_ats_relevance_score NUMERIC(5,2) NOT NULL DEFAULT 50.00,
     jd_pdf_path TEXT DEFAULT '',
     status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published', 'unpublished', 'archived')),
     current_version INTEGER NOT NULL DEFAULT 1,
@@ -199,6 +203,11 @@ CREATE TABLE IF NOT EXISTS placement_drives (
         "certifications": 5,
         "relevant_experience": 10
     }'::jsonb,
+    required_documents JSONB NOT NULL DEFAULT '[]'::jsonb,
+    min_ats_relevance_score NUMERIC(5,2) NOT NULL DEFAULT 50.00,
+    auto_select_on_deadline BOOLEAN NOT NULL DEFAULT TRUE,
+    deadline_processed_at TIMESTAMPTZ,
+    deadline_selection_report JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_by UUID REFERENCES admin_users(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -396,6 +405,27 @@ CREATE TABLE IF NOT EXISTS drive_documents (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- 19b. Student Submitted Application Documents (Dynamic JD Fields)
+CREATE TABLE IF NOT EXISTS application_documents (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    college_id UUID NOT NULL REFERENCES colleges(id) ON DELETE CASCADE,
+    application_id UUID NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+    drive_id UUID NOT NULL REFERENCES placement_drives(id) ON DELETE CASCADE,
+    student_id UUID NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    field_name TEXT NOT NULL,
+    expected_type TEXT NOT NULL CHECK (expected_type IN ('pdf', 'word', 'csv', 'image')),
+    file_name TEXT NOT NULL,
+    storage_bucket TEXT NOT NULL DEFAULT 'application-documents',
+    storage_path TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    file_size_bytes INTEGER NOT NULL,
+    sha256_hash TEXT NOT NULL,
+    extracted_text TEXT NOT NULL DEFAULT '',
+    uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (application_id, field_name)
+);
+CREATE INDEX IF NOT EXISTS idx_app_docs_drive_student ON application_documents(drive_id, student_id);
+
 -- 20. Student Placements & Offers
 CREATE TABLE IF NOT EXISTS student_placements (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -543,7 +573,7 @@ BEGIN
         'companies', 'job_descriptions', 'jd_versions', 'placement_drives',
         'drive_batches', 'drive_branches', 'drive_eligibility', 'resumes',
         'resume_analyses', 'applications', 'ai_assessments', 'drive_rounds',
-        'drive_documents', 'student_placements', 'offer_history', 'notifications',
+        'drive_documents', 'application_documents', 'student_placements', 'offer_history', 'notifications',
         'announcements', 'audit_logs', 'ai_workflow_executions', 'background_jobs',
         'document_embeddings'
     ]
@@ -598,6 +628,13 @@ BEGIN
                 FALSE,
                 5242880,
                 ARRAY['image/png', 'image/jpeg', 'image/webp']
+            ),
+            (
+                'application-documents',
+                'application-documents',
+                FALSE,
+                15728640,
+                ARRAY['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/msword', 'text/csv', 'application/csv', 'image/png', 'image/jpeg', 'image/webp']
             )
         ON CONFLICT (id) DO UPDATE SET
             public = EXCLUDED.public,

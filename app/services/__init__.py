@@ -4,6 +4,7 @@ from app.services.analytics_service import AnalyticsService
 from app.services.application_service import ApplicationService
 from app.services.batch_service import BatchService, ServiceError
 from app.services.company_service import CompanyService
+from app.services.deadline_service import DeadlineService
 from app.services.drive_service import DEFAULT_ATS_WEIGHTS, DriveService, validate_ats_weights
 from app.services.jd_service import JDService
 from app.services.job_service import BackgroundJobService
@@ -19,6 +20,7 @@ __all__ = [
     "BatchService",
     "CompanyService",
     "DEFAULT_ATS_WEIGHTS",
+    "DeadlineService",
     "DriveService",
     "JDService",
     "NotificationService",

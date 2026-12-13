@@ -134,15 +134,45 @@ class AIService:
             resume = next((r for r in resumes if r.get("is_primary")), None) or (
                 resumes[0] if resumes else None
             )
-        if not resume:
-            raise ServiceError("Student has not uploaded a resume yet.", 400)
+
+        # Fallback/augment with dynamic application documents submitted for this drive
+        app_docs = self.repos.app_documents.list(
+            college_id,
+            {"drive_id": drive_id, "student_id": student_id},
+            order_by="uploaded_at",
+            desc=False,
+        )
+        app_doc_texts = [
+            f"[{d['field_name']}]\n{d['extracted_text']}"
+            for d in app_docs
+            if (d.get("extracted_text") or "").strip()
+        ]
+        resume_text = ""
+        resume_sha = ""
+        effective_resume_id = None
+        ocr_required = False
+        if resume:
+            effective_resume_id = resume["id"]
+            resume_text = resume.get("extracted_text", "")
+            resume_sha = resume.get("sha256_hash", "")
+            ocr_required = bool(resume.get("ocr_required"))
+        if app_doc_texts:
+            combined_docs = "\n\n".join(app_doc_texts)
+            if not resume_text.strip():
+                resume_text = combined_docs
+                resume_sha = app_docs[0].get("sha256_hash", "")
+                ocr_required = False
+            else:
+                resume_text = f"{resume_text}\n\n{combined_docs}"
+        if not resume and not app_doc_texts:
+            raise ServiceError("Student has not uploaded a resume or required documents yet.", 400)
 
         exec_row = self._start_execution(
             college_id,
             workflow_name="ats_matching_graph",
             entity_type="application",
             entity_id=application_id or student_id,
-            input_hash=f"{resume.get('sha256_hash', '')}:{jd.get('current_version', 1)}",
+            input_hash=f"{resume_sha}:{jd.get('current_version', 1)}",
         )
         graph = build_ats_matching_graph(self.repos, self.gateway, self.drive_service)
         try:
@@ -152,10 +182,11 @@ class AIService:
                     "drive_id": drive_id,
                     "student_id": student_id,
                     "application_id": application_id,
-                    "resume_id": resume["id"],
-                    "resume_sha256": resume.get("sha256_hash", ""),
-                    "resume_text": resume.get("extracted_text", ""),
-                    "ocr_required": bool(resume.get("ocr_required")),
+                    "resume_id": effective_resume_id,
+                    "embedding_entity_id": effective_resume_id or (app_docs[0]["id"] if app_docs else student_id),
+                    "resume_sha256": resume_sha,
+                    "resume_text": resume_text,
+                    "ocr_required": ocr_required,
                     "jd": jd,
                     "drive": drive,
                     "student": student,

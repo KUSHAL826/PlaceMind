@@ -19,7 +19,8 @@ class ATSMatchingState(TypedDict, total=False):
     drive_id: str
     student_id: str
     application_id: str | None
-    resume_id: str
+    resume_id: str | None
+    embedding_entity_id: str | None
     resume_sha256: str
     resume_text: str
     ocr_required: bool
@@ -98,7 +99,7 @@ def build_ats_matching_graph(
         try:
             sim = matcher.compute_similarity(
                 state["college_id"],
-                resume_id=state["resume_id"],
+                resume_id=state.get("embedding_entity_id") or state.get("resume_id") or state["student_id"],
                 resume_text=state["resume_text"],
                 jd_id=jd["id"],
                 jd_text=jd_text,
@@ -174,7 +175,7 @@ def build_ats_matching_graph(
             "drive_id": state["drive_id"],
             "student_id": state["student_id"],
             "application_id": state.get("application_id"),
-            "resume_id": state["resume_id"],
+            "resume_id": state.get("resume_id"),
             "resume_sha256": state["resume_sha256"],
             "jd_version": int(jd.get("current_version", 1)),
             "ats_score": state["weighted_score"],

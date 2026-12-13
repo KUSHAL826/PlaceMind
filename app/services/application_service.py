@@ -1,25 +1,35 @@
-"""Applications and human-in-the-loop shortlisting service."""
+"""Applications, dynamic document submissions, and human-in-the-loop shortlisting service."""
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
-from app.repositories import DuplicateRecordError, RepositoryRegistry, utc_now_iso
+from app.ai.document_extractor import ExtractionError, extract_resume_text
+from app.repositories import (
+    DuplicateRecordError,
+    RepositoryRegistry,
+    StorageStore,
+    utc_now_iso,
+)
+from app.security import FileValidationError, validate_typed_student_document
 from app.services.batch_service import ServiceError
 
 
 class ApplicationService:
-    """Manages student drive applications, AI shortlist recommendations, and admin finalization."""
+    """Manages student drive applications, dynamic JD document uploads, and shortlisting."""
 
     def __init__(
         self,
         repos: RepositoryRegistry,
         drive_service: Any,
         notification_service: Any = None,
+        storage: StorageStore | None = None,
     ) -> None:
         self.repos = repos
         self.drive_service = drive_service
         self.notification_service = notification_service
+        self.storage = storage
 
     def apply_to_drive(
         self,
@@ -27,6 +37,7 @@ class ApplicationService:
         student_id: str,
         drive_id: str,
         resume_id: str | None = None,
+        uploaded_files: dict[str, tuple[str, bytes, str]] | None = None,
     ) -> dict[str, Any]:
         student = self.repos.students.get(college_id, student_id)
         if not student:
@@ -47,6 +58,42 @@ class ApplicationService:
                 "You are not eligible to apply: " + "; ".join(elig["reasons"]),
                 403,
             )
+
+        req_docs = (
+            drive.get("required_documents")
+            or (drive.get("jd") or {}).get("required_documents")
+            or []
+        )
+        files_map = uploaded_files or {}
+        validated_uploads: list[tuple[dict[str, Any], Any, str]] = []
+        for req in req_docs:
+            fname_key = req["field_name"]
+            provided = files_map.get(fname_key)
+            if not provided:
+                if req.get("required", True):
+                    raise ServiceError(
+                        f"Missing required document '{fname_key}' ({req['file_type']}).",
+                        400,
+                    )
+                continue
+            filename, content, declared_mime = provided
+            try:
+                validated = validate_typed_student_document(
+                    filename, content, req["file_type"], declared_mime
+                )
+            except FileValidationError as exc:
+                raise ServiceError(f"{fname_key}: {exc}", 400) from exc
+
+            extracted_text = ""
+            if req["file_type"] in {"pdf", "word"}:
+                try:
+                    ext = extract_resume_text(validated.content, validated.mime_type)
+                    extracted_text = ext.text
+                except ExtractionError as exc:
+                    raise ServiceError(f"{fname_key}: {exc}", 400) from exc
+            elif req["file_type"] == "csv":
+                extracted_text = validated.content.decode("utf-8-sig", errors="ignore")[:10000]
+            validated_uploads.append((req, validated, extracted_text))
 
         selected_resume_id = resume_id
         if selected_resume_id:
@@ -80,7 +127,59 @@ class ApplicationService:
             )
         except DuplicateRecordError as exc:
             raise ServiceError("Duplicate application.", 409) from exc
+
+        saved_docs: list[dict[str, Any]] = []
+        for req, validated, extracted_text in validated_uploads:
+            if not self.storage:
+                raise ServiceError("Storage backend not configured.", 500)
+            safe_field = "".join(c if c.isalnum() else "_" for c in req["field_name"])[:24]
+            path = (
+                f"{college_id[:8]}/{drive_id[:8]}/{student_id[:8]}/"
+                f"{safe_field}_{validated.sha256[:8]}_{validated.filename}"
+            )
+            self.storage.upload(
+                "application-documents", path, validated.content, validated.mime_type
+            )
+            doc_rec = self.repos.app_documents.create(
+                college_id,
+                {
+                    "application_id": app_row["id"],
+                    "drive_id": drive_id,
+                    "student_id": student_id,
+                    "field_name": req["field_name"],
+                    "expected_type": req["file_type"],
+                    "file_name": validated.filename,
+                    "storage_bucket": "application-documents",
+                    "storage_path": path,
+                    "mime_type": validated.mime_type,
+                    "file_size_bytes": validated.size_bytes,
+                    "sha256_hash": validated.sha256,
+                    "extracted_text": extracted_text,
+                    "uploaded_at": utc_now_iso(),
+                },
+            )
+            saved_docs.append(doc_rec)
+
+        app_row["submitted_documents"] = saved_docs
         return app_row
+
+    def download_application_document(
+        self,
+        college_id: str,
+        doc_id: str,
+        *,
+        requester_role: str,
+        requester_id: str,
+    ) -> tuple[dict[str, Any], bytes]:
+        doc = self.repos.app_documents.get(college_id, doc_id)
+        if not doc:
+            raise ServiceError("Submitted document not found.", 404)
+        if requester_role == "student" and doc["student_id"] != requester_id:
+            raise ServiceError("Forbidden: you can only access your own submitted documents.", 403)
+        if not self.storage:
+            raise ServiceError("Storage backend not configured.", 500)
+        data = self.storage.download(doc["storage_bucket"], doc["storage_path"])
+        return doc, data
 
     def list_applications(
         self,

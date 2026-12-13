@@ -31,6 +31,7 @@ ALLOWED_TABLES = {
     "ai_assessments",
     "drive_rounds",
     "drive_documents",
+    "application_documents",
     "student_placements",
     "offer_history",
     "notifications",
@@ -62,6 +63,8 @@ JSON_COLUMNS = {
     "preferred_skills",
     "eligible_branches",
     "eligible_batch_ids",
+    "required_documents",
+    "deadline_selection_report",
     "snapshot",
     "ats_weights",
     "custom_rules",
@@ -280,6 +283,10 @@ CREATE TABLE IF NOT EXISTS job_descriptions (
     internship_stipend TEXT DEFAULT '',
     internship_duration TEXT DEFAULT '',
     additional_requirements TEXT DEFAULT '',
+    required_documents TEXT NOT NULL DEFAULT '[]',
+    submission_deadline TEXT,
+    target_candidates_count INTEGER,
+    min_ats_relevance_score REAL NOT NULL DEFAULT 50.0,
     jd_pdf_path TEXT DEFAULT '',
     status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published', 'unpublished', 'archived')),
     current_version INTEGER NOT NULL DEFAULT 1,
@@ -320,6 +327,11 @@ CREATE TABLE IF NOT EXISTS placement_drives (
     instructions TEXT DEFAULT '',
     status TEXT NOT NULL DEFAULT 'draft',
     ats_weights TEXT NOT NULL DEFAULT '{"technical_skills":30,"project_relevance":25,"internship_relevance":15,"jd_contextual_match":15,"certifications":5,"relevant_experience":10}',
+    required_documents TEXT NOT NULL DEFAULT '[]',
+    min_ats_relevance_score REAL NOT NULL DEFAULT 50.0,
+    auto_select_on_deadline INTEGER NOT NULL DEFAULT 1,
+    deadline_processed_at TEXT,
+    deadline_selection_report TEXT NOT NULL DEFAULT '{}',
     created_by TEXT REFERENCES admin_users(id) ON DELETE SET NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -592,6 +604,25 @@ CREATE TABLE IF NOT EXISTS document_embeddings (
     created_at TEXT NOT NULL,
     UNIQUE (entity_type, entity_id)
 );
+
+CREATE TABLE IF NOT EXISTS application_documents (
+    id TEXT PRIMARY KEY,
+    college_id TEXT NOT NULL REFERENCES colleges(id) ON DELETE CASCADE,
+    application_id TEXT NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+    drive_id TEXT NOT NULL REFERENCES placement_drives(id) ON DELETE CASCADE,
+    student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    field_name TEXT NOT NULL,
+    expected_type TEXT NOT NULL CHECK (expected_type IN ('pdf', 'word', 'csv', 'image')),
+    file_name TEXT NOT NULL,
+    storage_bucket TEXT NOT NULL DEFAULT 'application-documents',
+    storage_path TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    file_size_bytes INTEGER NOT NULL,
+    sha256_hash TEXT NOT NULL,
+    extracted_text TEXT NOT NULL DEFAULT '',
+    uploaded_at TEXT NOT NULL,
+    UNIQUE (application_id, field_name)
+);
 """
 
 BOOLEAN_COLUMNS = {
@@ -603,6 +634,7 @@ BOOLEAN_COLUMNS = {
     "ai_recommended",
     "admin_override",
     "require_no_active_backlogs",
+    "auto_select_on_deadline",
     "published_to_student",
     "is_read",
 }

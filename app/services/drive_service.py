@@ -266,10 +266,22 @@ class DriveService:
             raise ServiceError("Invalid drive status.")
 
         ats_weights = validate_ats_weights(payload.get("ats_weights"))
-        openings = (
-            int(payload["openings_count"])
+        raw_openings = (
+            payload.get("openings_count")
             if payload.get("openings_count") not in (None, "")
-            else None
+            else jd.get("target_candidates_count")
+        )
+        openings = int(raw_openings) if raw_openings not in (None, "") else None
+        deadline = payload.get("application_deadline") or jd.get("submission_deadline") or None
+        req_docs = (
+            payload.get("required_documents")
+            if "required_documents" in payload
+            else (jd.get("required_documents") or [])
+        )
+        rel_score = float(
+            payload.get("min_ats_relevance_score")
+            if payload.get("min_ats_relevance_score") not in (None, "")
+            else jd.get("min_ats_relevance_score", 50.0)
         )
 
         drive = self.repos.drives.create(
@@ -285,13 +297,18 @@ class DriveService:
                 "other_eligibility": str(payload.get("other_eligibility") or "").strip(),
                 "openings_count": openings,
                 "application_open_at": payload.get("application_open_at") or None,
-                "application_deadline": payload.get("application_deadline") or None,
+                "application_deadline": deadline,
                 "drive_date": payload.get("drive_date") or None,
                 "reporting_time": str(payload.get("reporting_time") or "").strip(),
                 "venue_or_link": str(payload.get("venue_or_link") or "").strip(),
                 "instructions": str(payload.get("instructions") or "").strip(),
                 "status": status,
                 "ats_weights": ats_weights,
+                "required_documents": req_docs,
+                "min_ats_relevance_score": round(rel_score, 2),
+                "auto_select_on_deadline": bool(
+                    payload.get("auto_select_on_deadline", True)
+                ),
                 "created_by": created_by,
             },
         )
@@ -356,6 +373,14 @@ class DriveService:
             )
         if "ats_weights" in payload:
             updates["ats_weights"] = validate_ats_weights(payload["ats_weights"])
+        if "required_documents" in payload:
+            updates["required_documents"] = payload["required_documents"] or []
+        if "min_ats_relevance_score" in payload and payload.get("min_ats_relevance_score") not in (None, ""):
+            updates["min_ats_relevance_score"] = round(
+                float(payload["min_ats_relevance_score"]), 2
+            )
+        if "auto_select_on_deadline" in payload:
+            updates["auto_select_on_deadline"] = bool(payload["auto_select_on_deadline"])
         if "status" in payload:
             st = str(payload["status"]).strip().lower()
             if st not in VALID_DRIVE_STATUSES:
@@ -521,8 +546,107 @@ class DriveService:
             item["eligibility"] = elig
             item["application"] = app
             item["ai_assessment"] = assessments.get(d["id"])
+            if not item.get("required_documents"):
+                jd_obj = self.repos.jds.get(college_id, d["jd_id"])
+                if jd_obj:
+                    item["required_documents"] = jd_obj.get("required_documents") or []
+            if app:
+                item["submitted_documents"] = self.repos.app_documents.list(
+                    college_id, {"application_id": app["id"]}, order_by="uploaded_at", desc=False
+                )
+            else:
+                item["submitted_documents"] = []
             visible.append(item)
         return visible
+
+    def ensure_synced_drive_for_jd(
+        self,
+        college_id: str,
+        jd: dict[str, Any],
+        *,
+        created_by: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Ensure a synchronized placement drive exists for the JD if batches are targeted."""
+        existing = self.repos.drives.list(
+            college_id, {"jd_id": jd["id"]}, order_by="created_at", desc=True
+        )
+        if existing:
+            return self.sync_drives_from_jd(
+                college_id, jd, create_if_missing=False, created_by=created_by
+            )[0]
+        batch_ids = jd.get("eligible_batch_ids") or []
+        if not batch_ids:
+            return None
+        target_status = "published" if jd.get("status") == "published" else "draft"
+        return self.create_drive(
+            college_id,
+            {
+                "company_id": jd["company_id"],
+                "jd_id": jd["id"],
+                "drive_name": f"{jd['title']} Campus Drive",
+                "batch_ids": batch_ids,
+                "branches": jd.get("eligible_branches") or [],
+                "min_cgpa": jd.get("min_cgpa", 0.0),
+                "max_active_backlogs": jd.get("max_active_backlogs", 0),
+                "max_total_backlogs": jd.get("max_total_backlogs"),
+                "openings_count": jd.get("target_candidates_count"),
+                "application_deadline": jd.get("submission_deadline"),
+                "required_documents": jd.get("required_documents") or [],
+                "min_ats_relevance_score": jd.get("min_ats_relevance_score", 50.0),
+                "status": target_status,
+            },
+            created_by=created_by,
+        )
+
+    def sync_drives_from_jd(
+        self,
+        college_id: str,
+        jd: dict[str, Any],
+        *,
+        create_if_missing: bool = False,
+        created_by: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Synchronize linked placement drives whenever a JD is updated."""
+        linked = self.repos.drives.list(
+            college_id, {"jd_id": jd["id"]}, order_by="created_at", desc=True
+        )
+        if not linked:
+            if create_if_missing:
+                dr = self.ensure_synced_drive_for_jd(
+                    college_id, jd, created_by=created_by
+                )
+                return [dr] if dr else []
+            return []
+
+        synced: list[dict[str, Any]] = []
+        for dr in linked:
+            if dr.get("status") in {"completed", "cancelled", "archived"}:
+                continue
+            payload: dict[str, Any] = {
+                "required_documents": jd.get("required_documents") or [],
+                "min_cgpa": jd.get("min_cgpa", dr.get("min_cgpa", 0.0)),
+                "max_active_backlogs": jd.get(
+                    "max_active_backlogs", dr.get("max_active_backlogs", 0)
+                ),
+                "max_total_backlogs": jd.get("max_total_backlogs"),
+                "min_ats_relevance_score": jd.get(
+                    "min_ats_relevance_score", dr.get("min_ats_relevance_score", 50.0)
+                ),
+            }
+            if jd.get("submission_deadline") is not None:
+                payload["application_deadline"] = jd.get("submission_deadline")
+            if jd.get("target_candidates_count") is not None:
+                payload["openings_count"] = jd.get("target_candidates_count")
+            if jd.get("eligible_batch_ids"):
+                payload["batch_ids"] = jd["eligible_batch_ids"]
+            if jd.get("eligible_branches") is not None:
+                payload["branches"] = jd["eligible_branches"]
+            if jd.get("status") == "published" and dr.get("status") == "draft":
+                payload["status"] = "published"
+            elif jd.get("status") in {"unpublished", "archived"} and dr.get("status") == "published":
+                payload["status"] = "unpublished"
+            synced.append(self.update_drive(college_id, dr["id"], payload))
+        return synced
 
     def _notify_eligible_students_of_drive(
         self, college_id: str, drive_id: str
@@ -530,6 +654,12 @@ class DriveService:
         if not self.notification_service:
             return
         drive = self.get_drive(college_id, drive_id)
+        req_docs = drive.get("required_documents") or (drive.get("jd") or {}).get("required_documents") or []
+        docs_summary = ""
+        if req_docs:
+            docs_summary = " Required documents: " + ", ".join(
+                f"{d['field_name']} ({d['file_type']})" for d in req_docs
+            ) + "."
         students = self.repos.students.list(
             college_id, {"status": "active"}, order_by=None
         )
@@ -543,7 +673,7 @@ class DriveService:
                     title=f"New Eligible Drive: {drive['company_name']} — {drive['drive_name']}",
                     message=(
                         f"You are eligible for {drive['drive_name']} ({drive['jd_title']}). "
-                        f"Apply before {drive.get('application_deadline') or 'the deadline'}."
+                        f"Submit before {drive.get('application_deadline') or 'the deadline'}.{docs_summary}"
                     ),
                     dedup_key=f"drive_published:{drive_id}",
                 )

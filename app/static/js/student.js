@@ -268,11 +268,16 @@
           applyBtn.textContent = "Apply";
           applyBtn.style.marginLeft = "6px";
           applyBtn.addEventListener("click", async () => {
-            try {
-              await PM.request(`/api/student/drives/${d.id}/apply`, { method: "POST", body: {} });
-              PM.toast("Application submitted!", "success");
-              await renderSection();
-            } catch (err) { PM.toast(err.message, "error"); }
+            const reqDocs = d.required_documents || [];
+            if (reqDocs.length > 0) {
+              openApplyDocumentsModal(d);
+            } else {
+              try {
+                await PM.request(`/api/student/drives/${d.id}/apply`, { method: "POST", body: {} });
+                PM.toast("Application submitted!", "success");
+                await renderSection();
+              } catch (err) { PM.toast(err.message, "error"); }
+            }
           });
           tr.lastElementChild.append(applyBtn);
         }
@@ -281,12 +286,68 @@
     }
   }
 
+  function acceptForType(fileType) {
+    if (fileType === "pdf") return ".pdf";
+    if (fileType === "word") return ".doc,.docx";
+    if (fileType === "csv") return ".csv";
+    if (fileType === "image") return ".png,.jpg,.jpeg,.webp";
+    return "*";
+  }
+
+  function openApplyDocumentsModal(drive) {
+    const reqDocs = drive.required_documents || [];
+    const form = document.createElement("form");
+    form.innerHTML = `
+      <div id="apply-doc-err" class="alert alert-error hidden"></div>
+      <p style="margin-top:0;font-size:0.88rem;color:var(--slate-600);">
+        Submit the required documents before <strong>${PM.escapeHtml(drive.application_deadline || "deadline")}</strong>.
+      </p>
+      ${reqDocs.map((req, idx) => `
+        <div class="form-group">
+          <label>${PM.escapeHtml(req.field_name)} (${PM.escapeHtml(req.file_type.toUpperCase())}) ${req.required ? '<span class="req">*</span>' : ""}</label>
+          <input type="file" data-doc-idx="${idx}" data-field-name="${PM.escapeHtml(req.field_name)}" accept="${acceptForType(req.file_type)}" ${req.required ? "required" : ""}>
+        </div>
+      `).join("")}
+    `;
+    PM.openModal(`Apply: ${drive.company_name} — ${drive.drive_name}`, form, [
+      { label: "Cancel", className: "btn btn-secondary", onClick: PM.closeModal },
+      {
+        label: "Submit Application & Documents",
+        className: "btn btn-primary",
+        onClick: async (btn) => {
+          const errEl = form.querySelector("#apply-doc-err");
+          errEl.classList.add("hidden");
+          const fd = new FormData();
+          form.querySelectorAll("input[type='file']").forEach((inp) => {
+            if (inp.files.length > 0) {
+              fd.append(`doc_${inp.dataset.fieldName}`, inp.files[0]);
+            }
+          });
+          btn.disabled = true;
+          try {
+            await PM.request(`/api/student/drives/${drive.id}/apply`, { method: "POST", body: fd });
+            PM.toast("Application & documents submitted!", "success");
+            PM.closeModal();
+            await renderSection();
+          } catch (err) {
+            errEl.textContent = err.message;
+            errEl.classList.remove("hidden");
+          } finally {
+            btn.disabled = false;
+          }
+        },
+      },
+    ]);
+  }
+
   async function viewStudentDrive(driveId) {
     const { drive } = await PM.request(`/api/student/drives/${driveId}`);
+    const reqDocs = drive.required_documents || drive.jd?.required_documents || [];
     const div = document.createElement("div");
     div.innerHTML = `
       <p><strong>Company:</strong> ${PM.escapeHtml(drive.company_name)} &middot; <strong>Role:</strong> ${PM.escapeHtml(drive.job_role)}</p>
-      <p><strong>Venue / Link:</strong> ${PM.escapeHtml(drive.venue_or_link || "TBA")} &middot; <strong>Drive Date:</strong> ${PM.escapeHtml(drive.drive_date || "TBA")}</p>
+      <p><strong>Venue / Link:</strong> ${PM.escapeHtml(drive.venue_or_link || "TBA")} &middot; <strong>Submission Deadline:</strong> ${PM.escapeHtml(drive.application_deadline || "TBA")}</p>
+      ${reqDocs.length ? `<p><strong>Required Student Documents:</strong> ${reqDocs.map((d) => `${PM.escapeHtml(d.field_name)} (${PM.escapeHtml(d.file_type)})`).join(", ")}</p>` : ""}
       <div id="st-jd-html"></div>
       <h4>Documents</h4>
       ${(drive.documents || []).map((doc) => `<div><a href="/api/student/documents/${doc.id}/download">${PM.escapeHtml(doc.title)} (${PM.escapeHtml(doc.file_name)})</a></div>`).join("") || "<p>None</p>"}

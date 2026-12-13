@@ -53,7 +53,13 @@ a {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
-  background: linear-gradient(180deg, var(--navy-900) 0%, #152238 42%, var(--slate-50) 42%);
+  background: var(--slate-50);
+}
+
+.landing-header {
+  background: linear-gradient(135deg, var(--navy-950) 0%, var(--navy-900) 55%, #162642 100%);
+  padding-bottom: 72px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .landing-nav {
@@ -65,6 +71,13 @@ a {
   width: 100%;
   margin: 0 auto;
   color: var(--white);
+  gap: 12px;
+}
+
+.landing-nav-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .brand-mark {
@@ -92,33 +105,38 @@ a {
 .landing-hero {
   max-width: 1200px;
   width: 100%;
-  margin: 24px auto 48px;
+  margin: 28px auto 0;
   padding: 0 32px;
   color: var(--white);
 }
 
 .landing-hero h1 {
-  font-size: clamp(1.9rem, 3.6vw, 2.8rem);
-  margin: 0 0 12px;
+  font-size: clamp(1.9rem, 3.6vw, 2.85rem);
+  line-height: 1.15;
+  margin: 0 0 14px;
   max-width: 780px;
   letter-spacing: -0.03em;
+  color: var(--white);
 }
 
 .landing-hero p {
   color: var(--slate-300);
-  max-width: 680px;
-  margin: 0 0 28px;
+  max-width: 700px;
+  margin: 0;
   font-size: 1.05rem;
+  line-height: 1.6;
 }
 
 .portal-grid {
   max-width: 1200px;
   width: 100%;
-  margin: 0 auto 48px;
+  margin: -36px auto 48px;
   padding: 0 32px;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
   gap: 24px;
+  position: relative;
+  z-index: 2;
 }
 
 .portal-card {
@@ -647,6 +665,12 @@ tr:hover td {
   background: var(--blue-50);
   color: var(--blue-700);
   border: 1px solid #bfdbfe;
+}
+
+.alert-warning {
+  background: var(--amber-50);
+  color: #92400e;
+  border: 1px solid #fde68a;
 }
 
 .toast-stack {

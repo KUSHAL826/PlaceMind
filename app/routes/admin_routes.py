@@ -62,6 +62,7 @@ def _handle_service_error(exc: ServiceError):
 @require_admin
 def dashboard():
     cid = _cid()
+    _svcs()["deadlines"].process_due_drives(cid)
     batch_id = request.args.get("batch_id") or None
     branch = request.args.get("branch") or None
     overview = _svcs()["analytics"].compute_overview(
@@ -522,11 +523,32 @@ def delete_jd(jd_id: str):
     return jsonify(res)
 
 
+@admin_bp.post("/jds/<jd_id>/sync-drive")
+@require_admin
+def sync_drive_from_jd(jd_id: str):
+    jd = _svcs()["jds"].get_jd(_cid(), jd_id)
+    drive = _svcs()["drives"].ensure_synced_drive_for_jd(
+        _cid(), jd, created_by=_uid()
+    )
+    if not drive:
+        return (
+            jsonify(
+                {
+                    "error": "Select at least one eligible batch on the JD before creating a synchronized drive."
+                }
+            ),
+            400,
+        )
+    _audit("sync_drive_from_jd", "placement_drive", drive["id"], {"jd_id": jd_id})
+    return jsonify({"drive": drive})
+
+
 # ---------------- 6. Placement Drives ----------------
 
 @admin_bp.get("/drives")
 @require_admin
 def list_drives():
+    _svcs()["deadlines"].process_due_drives(_cid())
     return jsonify(
         {
             "drives": _svcs()["drives"].list_drives(
@@ -583,6 +605,40 @@ def duplicate_drive(drive_id: str):
     drive = _svcs()["drives"].duplicate_drive(_cid(), drive_id, created_by=_uid())
     _audit("duplicate_drive", "placement_drive", drive["id"], {"source_id": drive_id})
     return jsonify({"drive": drive}), 201
+
+
+@admin_bp.post("/drives/<drive_id>/process-deadline")
+@require_admin
+def process_drive_deadline(drive_id: str):
+    data = request.get_json(silent=True) or {}
+    report = _svcs()["deadlines"].process_drive_deadline(
+        _cid(),
+        drive_id,
+        force=bool(data.get("force", False)),
+        admin_id=_uid(),
+    )
+    return jsonify({"report": report})
+
+
+@admin_bp.post("/deadlines/process-due")
+@require_admin
+def process_due_deadlines():
+    reports = _svcs()["deadlines"].process_due_drives(_cid())
+    return jsonify({"processed_count": len(reports), "reports": reports})
+
+
+@admin_bp.get("/application-documents/<doc_id>/download")
+@require_admin
+def admin_download_app_document(doc_id: str):
+    doc, data = _svcs()["applications"].download_application_document(
+        _cid(), doc_id, requester_role="admin", requester_id=_uid()
+    )
+    return send_file(
+        io.BytesIO(data),
+        mimetype=doc["mime_type"],
+        as_attachment=True,
+        download_name=doc["file_name"],
+    )
 
 
 # ---------------- 7-9. Applications, AI Screening & Shortlisting ----------------

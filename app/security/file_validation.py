@@ -181,3 +181,50 @@ def validate_excel_file(filename: str, content: bytes) -> ValidatedFile:
             raise FileValidationError("CSV file must be UTF-8 encoded.") from exc
         return ValidatedFile(safe_name, content, "text/csv", len(content), sha)
     raise FileValidationError("Only .xlsx and .csv files are supported for import.")
+
+
+def validate_typed_student_document(
+    filename: str,
+    content: bytes,
+    expected_type: str,
+    declared_mime: str = "",
+) -> ValidatedFile:
+    """Validate a student's dynamic JD document upload against expected_type (pdf|word|csv|image)."""
+    t = str(expected_type or "").strip().lower()
+    if not content:
+        raise FileValidationError("Uploaded document is empty.")
+    if len(content) > MAX_DOC_BYTES:
+        raise FileValidationError("Document exceeds maximum size of 15 MB.")
+    safe_name = _safe_filename(filename)
+    lower = safe_name.lower()
+    sha = hashlib.sha256(content).hexdigest()
+
+    if t == "pdf":
+        if not lower.endswith(".pdf") or not content.lstrip().startswith(b"%PDF-"):
+            raise FileValidationError(f"Expected a valid PDF file for '{safe_name}'.")
+        return ValidatedFile(safe_name, content, "application/pdf", len(content), sha)
+
+    if t == "word":
+        if lower.endswith(".docx"):
+            return validate_resume_file(safe_name, content, declared_mime)
+        if lower.endswith(".doc") and content.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+            return ValidatedFile(safe_name, content, "application/msword", len(content), sha)
+        raise FileValidationError(
+            f"Expected a valid Word (.docx or .doc) file for '{safe_name}'."
+        )
+
+    if t == "csv":
+        if not lower.endswith(".csv"):
+            raise FileValidationError(f"Expected a .csv file for '{safe_name}'.")
+        try:
+            decoded = content.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise FileValidationError("CSV file must be UTF-8 encoded.") from exc
+        if not decoded.strip():
+            raise FileValidationError("Uploaded CSV file is empty.")
+        return ValidatedFile(safe_name, content, "text/csv", len(content), sha)
+
+    if t == "image":
+        return validate_logo_image(safe_name, content)
+
+    raise FileValidationError(f"Unsupported document type '{expected_type}'.")
