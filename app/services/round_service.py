@@ -242,11 +242,26 @@ class RoundService:
     ) -> None:
         if not self.notification_service:
             return
+        drive = self.repos.drives.get(college_id, drive_id)
         apps = self.repos.applications.list(
             college_id, {"drive_id": drive_id}, order_by=None
         )
+        selected_statuses = {
+            "selected",
+            "admin_shortlisted",
+            "offer_received",
+            "offer_accepted",
+            "joined",
+        }
+        has_selection = bool(drive and drive.get("deadline_processed_at")) or any(
+            a.get("status") in (selected_statuses | {"not_shortlisted"})
+            for a in apps
+        )
         for app in apps:
-            if app.get("status") == "withdrawn":
+            st_status = app.get("status")
+            if st_status == "withdrawn":
+                continue
+            if has_selection and st_status not in selected_statuses:
                 continue
             st = self.repos.students.get(college_id, app["student_id"])
             if st:

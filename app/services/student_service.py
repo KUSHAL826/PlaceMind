@@ -654,7 +654,7 @@ class StudentService:
 
 const PLACEMIND_BATCHES_API_URL = {url_literal};
 const DEFAULT_BATCH_OPTIONS = {batches_json};
-const BRANCH_OPTIONS = ["CSE", "ISE", "AIML", "ECE", "EEE", "MECH", "CIVIL", "AIDS", "CSBS"];
+const BRANCH_OPTIONS = ["CSE", "ECE", "AIML", "CSBS", "EEE", "CIVIL", "MECH"];
 
 function fetchLatestBatchOptions_() {{
   if (PLACEMIND_BATCHES_API_URL) {{

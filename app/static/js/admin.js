@@ -30,7 +30,24 @@
     settings: "Institution Settings",
   };
 
+  const DEFAULT_BRANCHES = Array.isArray(window.PLACEMIND_BRANCHES)
+    ? window.PLACEMIND_BRANCHES
+    : ["CSE", "ECE", "AIML", "CSBS", "EEE", "CIVIL", "MECH"];
+
   const $ = (id) => document.getElementById(id);
+
+  function getBranchOptions(extra = []) {
+    const seen = new Set();
+    const out = [];
+    for (const b of [...DEFAULT_BRANCHES, ...(state.metadata.branches || []), ...extra]) {
+      const norm = String(b || "").trim().toUpperCase();
+      if (norm && !seen.has(norm)) {
+        seen.add(norm);
+        out.push(norm);
+      }
+    }
+    return out;
+  }
 
   async function init() {
     $("admin-login-form").addEventListener("submit", handleAdminLogin);
@@ -81,8 +98,7 @@
           password: $("admin-password").value,
         },
       });
-      const me = await PM.request("/api/auth/me");
-      enterPortal(res.user, me.college);
+      enterPortal(res.user, res.college);
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove("hidden");
@@ -105,8 +121,7 @@
     $("admin-app-view").classList.remove("hidden");
     $("admin-user-label").textContent = `${user.full_name} (${user.email})`;
     if (college) $("admin-college-name").textContent = college.name;
-    await loadGlobalFilters();
-    await renderSection();
+    await Promise.all([loadGlobalFilters(), renderSection()]);
   }
 
   async function loadGlobalFilters() {
@@ -120,8 +135,9 @@
 
     const branchSel = $("global-branch-filter");
     const curBranch = state.filters.branch;
+    const allBranches = getBranchOptions(data.branches || []);
     branchSel.innerHTML = `<option value="">All Branches</option>` +
-      data.branches.map((br) => `<option value="${PM.escapeHtml(br)}">${PM.escapeHtml(br)}</option>`).join("");
+      allBranches.map((br) => `<option value="${PM.escapeHtml(br)}">${PM.escapeHtml(br)}</option>`).join("");
     branchSel.value = curBranch;
   }
 
@@ -576,7 +592,12 @@
         <div class="form-group"><label>Full Name <span class="req">*</span></label><input name="full_name" required value="${PM.escapeHtml(existing?.full_name || "")}"></div>
         <div class="form-group"><label>Institutional Email <span class="req">*</span></label><input name="email" type="email" required value="${PM.escapeHtml(existing?.email || "")}"></div>
         <div class="form-group"><label>Date of Birth <span class="req">*</span></label><input name="dob" type="date" required value="${PM.escapeHtml(existing?.dob || "")}"></div>
-        <div class="form-group"><label>Branch / Dept <span class="req">*</span></label><input name="branch" required placeholder="CSE" value="${PM.escapeHtml(existing?.branch || "")}"></div>
+        <div class="form-group">
+          <label>Branch / Dept <span class="req">*</span></label>
+          <select name="branch" required>
+            ${getBranchOptions(existing?.branch ? [existing.branch] : []).map((br) => `<option value="${PM.escapeHtml(br)}" ${(existing?.branch || "").toUpperCase() === br ? "selected" : ""}>${PM.escapeHtml(br)}</option>`).join("")}
+          </select>
+        </div>
         <div class="form-group"><label>Graduation Year</label><input name="graduation_year" type="number" value="${PM.escapeHtml(existing?.graduation_year || "")}"></div>
         <div class="form-group"><label>Semester</label><input name="semester" type="number" value="${PM.escapeHtml(existing?.semester || "")}"></div>
         <div class="form-group"><label>CGPA <span class="req">*</span></label><input name="cgpa" type="number" step="0.01" min="0" max="10" required value="${PM.escapeHtml(existing?.cgpa ?? "0")}"></div>
@@ -995,7 +1016,7 @@
       <p><strong>Required Skills:</strong> ${PM.escapeHtml((jd.required_skills || []).join(", ") || "-")}</p>
       <p><strong>Preferred Skills:</strong> ${PM.escapeHtml((jd.preferred_skills || []).join(", ") || "-")}</p>
       <p><strong>Submission Deadline:</strong> ${PM.escapeHtml(jd.submission_deadline || "Not set")} &middot; <strong>Target Candidates:</strong> ${PM.escapeHtml(jd.target_candidates_count ?? "-")} &middot; <strong>Min ATS Relevance:</strong> ${jd.min_ats_relevance_score ?? 50}%</p>
-      <p><strong>Required Student Documents:</strong> ${PM.escapeHtml((jd.required_documents || []).map((d) => `${d.field_name} (${d.file_type}${d.required ? ", required" : ""})`).join(", ") || "None")}</p>
+      <p><strong>Required Student Documents:</strong> ${PM.escapeHtml((jd.required_documents || []).map((d) => `${d.field_name} (${d.file_type}${d.use_for_ats ? ", ATS" : ""}${d.required ? ", required" : ""})`).join(", ") || "None")}</p>
       <hr>
       <h4>Job Description</h4>
       <div id="jd-desc-render"></div>
@@ -1016,6 +1037,7 @@
       return;
     }
     const existingBatchSet = new Set(existing?.eligible_batch_ids || []);
+    const existingBranchSet = new Set((existing?.eligible_branches || []).map((b) => String(b).trim().toUpperCase()));
     const form = document.createElement("form");
     form.innerHTML = `
       <div id="jd-form-err" class="alert alert-error hidden"></div>
@@ -1047,11 +1069,20 @@
         <div class="form-group"><label>Max Active Backlogs</label><input name="max_active_backlogs" type="number" min="0" value="${PM.escapeHtml(existing?.max_active_backlogs ?? "0")}"></div>
         <div class="form-group"><label>Max Total Backlogs</label><input name="max_total_backlogs" type="number" min="0" value="${PM.escapeHtml(existing?.max_total_backlogs ?? "")}"></div>
         <div class="form-group"><label>Graduation Year</label><input name="graduation_year" type="number" value="${PM.escapeHtml(existing?.graduation_year ?? "")}"></div>
-        <div class="form-group"><label>Eligible Branches (comma-separated)</label><input name="eligible_branches" placeholder="CSE, ISE, ECE" value="${PM.escapeHtml((existing?.eligible_branches || []).join(", "))}"></div>
         <div class="form-group"><label>Status</label>
           <select name="status">
-            ${["draft", "published", "unpublished", "archived"].map((s) => `<option value="${s}" ${(existing?.status || "draft") === s ? "selected" : ""}>${s}</option>`).join("")}
+            ${["draft", "published", "unpublished", "archived"].map((s) => `<option value="${s}" ${(existing?.status || "published") === s ? "selected" : ""}>${s}</option>`).join("")}
           </select>
+        </div>
+        <div class="form-group full">
+          <label>Eligible Branches (visible ONLY to students of selected branches)</label>
+          <div class="multi-select-box">
+            ${getBranchOptions(existing?.eligible_branches || []).map((br) => `
+              <label class="multi-select-item">
+                <input type="checkbox" name="jd_branches" value="${PM.escapeHtml(br)}" ${existingBranchSet.has(br) ? "checked" : ""} style="width:auto;">
+                <span>${PM.escapeHtml(br)}</span>
+              </label>`).join("")}
+          </div>
         </div>
         <div class="form-group"><label>Submission Deadline (Date &amp; Time)</label><input name="submission_deadline" type="datetime-local" value="${PM.escapeHtml((existing?.submission_deadline || "").slice(0, 16))}"></div>
         <div class="form-group"><label>Target Candidates to Select (Top N)</label><input name="target_candidates_count" type="number" min="1" placeholder="e.g. 10" value="${PM.escapeHtml(existing?.target_candidates_count ?? "")}"></div>
@@ -1108,12 +1139,13 @@
     });
 
     const docsList = form.querySelector("#jd-docs-list");
-    function addDocRow(doc = { field_name: "", file_type: "pdf", required: true }) {
+    function addDocRow(doc = { field_name: "", file_type: "pdf", required: true, use_for_ats: true }) {
+      const useAtsChecked = doc.use_for_ats !== undefined ? Boolean(doc.use_for_ats) : (doc.file_type !== "image");
       const row = document.createElement("div");
       row.className = "jd-doc-row";
       row.style.cssText = "display:flex;gap:8px;align-items:center;flex-wrap:wrap;";
       row.innerHTML = `
-        <input type="text" class="jd-doc-name" placeholder="Field name (e.g. Resume, Photo)" value="${PM.escapeHtml(doc.field_name || "")}" style="flex:2;min-width:160px;">
+        <input type="text" class="jd-doc-name" placeholder="Field name (e.g. Resume, Photo)" value="${PM.escapeHtml(doc.field_name || "")}" style="flex:2;min-width:150px;">
         <select class="jd-doc-type" style="flex:1;min-width:120px;">
           <option value="pdf" ${doc.file_type === "pdf" ? "selected" : ""}>PDF (.pdf)</option>
           <option value="word" ${doc.file_type === "word" ? "selected" : ""}>Word (.doc/.docx)</option>
@@ -1121,8 +1153,14 @@
           <option value="image" ${doc.file_type === "image" ? "selected" : ""}>Image / Photo</option>
         </select>
         <label style="display:flex;align-items:center;gap:4px;font-weight:400;"><input type="checkbox" class="jd-doc-req" ${doc.required !== false ? "checked" : ""} style="width:auto;"> Required</label>
+        <label style="display:flex;align-items:center;gap:4px;font-weight:400;" title="Include this document in automatic ATS scoring"><input type="checkbox" class="jd-doc-ats" ${useAtsChecked ? "checked" : ""} style="width:auto;"> Use for ATS</label>
         <button type="button" class="btn btn-danger btn-sm jd-doc-del">Remove</button>
       `;
+      const typeSel = row.querySelector(".jd-doc-type");
+      const atsCb = row.querySelector(".jd-doc-ats");
+      typeSel.addEventListener("change", () => {
+        if (typeSel.value === "image") atsCb.checked = false;
+      });
       row.querySelector(".jd-doc-del").addEventListener("click", () => row.remove());
       docsList.appendChild(row);
     }
@@ -1140,13 +1178,16 @@
           const fd = new FormData(form);
           const payload = Object.fromEntries(fd.entries());
           delete payload.jd_batch_ids;
+          delete payload.jd_branches;
           payload.eligible_batch_ids = Array.from(form.querySelectorAll('input[name="jd_batch_ids"]:checked')).map((c) => c.value);
+          payload.eligible_branches = Array.from(form.querySelectorAll('input[name="jd_branches"]:checked')).map((c) => c.value);
           payload.sync_drive = Boolean(form.querySelector('input[name="sync_drive"]')?.checked);
           payload.required_documents = Array.from(docsList.querySelectorAll(".jd-doc-row"))
             .map((r) => ({
               field_name: r.querySelector(".jd-doc-name").value.trim(),
               file_type: r.querySelector(".jd-doc-type").value,
               required: r.querySelector(".jd-doc-req").checked,
+              use_for_ats: r.querySelector(".jd-doc-ats").checked,
             }))
             .filter((d) => d.field_name);
           payload.description_html = rte.innerHTML;
@@ -1276,6 +1317,7 @@
     }
 
     const selectedBatches = new Set(existing?.batch_ids || []);
+    const selectedBranches = new Set((existing?.branches || []).map((b) => String(b).trim().toUpperCase()));
     const w = existing?.ats_weights || {
       technical_skills: 30, project_relevance: 25, internship_relevance: 15,
       jd_contextual_match: 15, certifications: 5, relevant_experience: 10,
@@ -1297,7 +1339,6 @@
         <div class="form-group"><label>Max Active Backlogs</label><input name="max_active_backlogs" type="number" min="0" value="${PM.escapeHtml(existing?.max_active_backlogs ?? "0")}"></div>
         <div class="form-group"><label>Max Total Backlogs</label><input name="max_total_backlogs" type="number" min="0" value="${PM.escapeHtml(existing?.max_total_backlogs ?? "")}"></div>
         <div class="form-group"><label>Openings</label><input name="openings_count" type="number" min="1" value="${PM.escapeHtml(existing?.openings_count ?? "")}"></div>
-        <div class="form-group"><label>Eligible Branches (comma-separated)</label><input name="branches" placeholder="CSE, ISE, ECE" value="${PM.escapeHtml((existing?.branches || []).join(", "))}"></div>
         <div class="form-group"><label>Status</label>
           <select name="status">
             ${["draft", "published", "unpublished", "applications_closed", "completed", "cancelled", "archived"].map((s) => `<option value="${s}" ${(existing?.status || "draft") === s ? "selected" : ""}>${s}</option>`).join("")}
@@ -1307,6 +1348,19 @@
         <div class="form-group"><label>Drive Date</label><input name="drive_date" type="date" value="${PM.escapeHtml(existing?.drive_date || "")}"></div>
         <div class="form-group"><label>Reporting Time</label><input name="reporting_time" placeholder="09:30 AM" value="${PM.escapeHtml(existing?.reporting_time || "")}"></div>
         <div class="form-group"><label>Venue / Meeting Link</label><input name="venue_or_link" value="${PM.escapeHtml(existing?.venue_or_link || "")}"></div>
+        <div class="form-group full" style="font-size:0.82rem;color:var(--slate-600);margin-top:-6px;">
+          When selections are finalized, adding or updating <strong>Drive Date</strong> / <strong>Reporting Time</strong> notifies <strong>only selected candidates</strong>.
+        </div>
+        <div class="form-group full">
+          <label>Eligible Branches</label>
+          <div class="multi-select-box">
+            ${getBranchOptions(existing?.branches || []).map((br) => `
+              <label class="multi-select-item">
+                <input type="checkbox" name="drv_branches" value="${PM.escapeHtml(br)}" ${selectedBranches.has(br) ? "checked" : ""} style="width:auto;">
+                <span>${PM.escapeHtml(br)}</span>
+              </label>`).join("")}
+          </div>
+        </div>
         <div class="form-group full">
           <label>Eligible Batches (Mandatory — searchable dynamic selector) <span class="req">*</span></label>
           <input id="drv-batch-search" type="search" placeholder="Filter batches..." style="margin-bottom:6px;">
@@ -1350,7 +1404,9 @@
           errBox.classList.add("hidden");
           const fd = new FormData(form);
           const payload = Object.fromEntries(fd.entries());
+          delete payload.drv_branches;
           payload.batch_ids = Array.from(form.querySelectorAll('input[name="batch_ids"]:checked')).map((c) => c.value);
+          payload.branches = Array.from(form.querySelectorAll('input[name="drv_branches"]:checked')).map((c) => c.value);
           payload.ats_weights = {
             technical_skills: Number(payload.w_technical_skills),
             project_relevance: Number(payload.w_project_relevance),

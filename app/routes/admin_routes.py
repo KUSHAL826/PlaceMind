@@ -85,12 +85,21 @@ def dashboard():
 @require_admin
 def global_filters():
     cid = _cid()
-    batches = _svcs()["batches"].list_batches(cid)
-    students = _repos().students.list(cid, order_by=None)
-    branches = sorted({s["branch"] for s in students if s.get("branch")})
-    grad_years = sorted({int(s["graduation_year"]) for s in students if s.get("graduation_year")}, reverse=True)
-    companies = _svcs()["companies"].list_companies(cid)
-    drives = _svcs()["drives"].list_drives(cid)
+    repos = _repos()
+    batches = repos.batches.list(cid, order_by="graduation_year", desc=True)
+    students = repos.students.list(cid, order_by=None)
+    branches = sorted(
+        {str(s["branch"]).strip().upper() for s in students if s.get("branch")}
+    )
+    grad_years = sorted(
+        {int(s["graduation_year"]) for s in students if s.get("graduation_year")},
+        reverse=True,
+    )
+    companies = repos.companies.list(cid, order_by="name", desc=False)
+    comp_names = {c["id"]: c["name"] for c in companies}
+    drives = repos.drives.list(cid, order_by="created_at", desc=True)
+    for dr in drives:
+        dr["company_name"] = comp_names.get(dr.get("company_id", ""), "")
     return jsonify(
         {
             "batches": batches,

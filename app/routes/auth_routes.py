@@ -118,6 +118,11 @@ def admin_login():
         {
             "authenticated": True,
             "user": get_current_session_user(),
+            "college": {
+                "id": college["id"],
+                "code": college["code"],
+                "name": college["name"],
+            },
             "csrf_token": ensure_csrf_token(),
         }
     )
@@ -199,6 +204,11 @@ def student_login():
         {
             "authenticated": True,
             "user": get_current_session_user(),
+            "college": {
+                "id": college["id"],
+                "code": college["code"],
+                "name": college["name"],
+            },
             "csrf_token": ensure_csrf_token(),
         }
     )

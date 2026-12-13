@@ -412,6 +412,17 @@ class DriveService:
             and updated.get("status") == "published"
         ):
             self._notify_eligible_students_of_drive(college_id, drive_id)
+        elif branches is not None and updated.get("status") == "published":
+            self._notify_eligible_students_of_drive(college_id, drive_id)
+
+        schedule_changed = any(
+            k in updates and updates.get(k) != existing.get(k)
+            for k in ("drive_date", "reporting_time", "venue_or_link")
+        )
+        if schedule_changed and (
+            updated.get("drive_date") or updated.get("reporting_time")
+        ):
+            self._notify_selected_candidates_of_schedule(college_id, drive_id)
         return self.get_drive(college_id, drive_id)
 
     def duplicate_drive(
@@ -566,15 +577,21 @@ class DriveService:
         *,
         created_by: str | None = None,
     ) -> dict[str, Any] | None:
-        """Ensure a synchronized placement drive exists for the JD if batches are targeted."""
+        """Ensure a synchronized placement drive exists for the JD, defaulting to all active batches when branch-targeted."""
         existing = self.repos.drives.list(
             college_id, {"jd_id": jd["id"]}, order_by="created_at", desc=True
         )
         if existing:
-            return self.sync_drives_from_jd(
+            synced = self.sync_drives_from_jd(
                 college_id, jd, create_if_missing=False, created_by=created_by
-            )[0]
-        batch_ids = jd.get("eligible_batch_ids") or []
+            )
+            return synced[0] if synced else existing[0]
+        batch_ids = jd.get("eligible_batch_ids") or [
+            b["id"]
+            for b in self.repos.batches.list(
+                college_id, {"status": "active"}, order_by=None
+            )
+        ]
         if not batch_ids:
             return None
         target_status = "published" if jd.get("status") == "published" else "draft"
@@ -647,6 +664,63 @@ class DriveService:
                 payload["status"] = "unpublished"
             synced.append(self.update_drive(college_id, dr["id"], payload))
         return synced
+
+    def _notify_selected_candidates_of_schedule(
+        self, college_id: str, drive_id: str
+    ) -> int:
+        """Notify ONLY selected/shortlisted candidates when drive date, reporting time, or venue is set."""
+        drive = self.get_drive(college_id, drive_id)
+        apps = self.repos.applications.list(
+            college_id, {"drive_id": drive_id}, order_by=None
+        )
+        selected_ids = {
+            a["student_id"]
+            for a in apps
+            if a.get("status")
+            in {
+                "selected",
+                "admin_shortlisted",
+                "offer_received",
+                "offer_accepted",
+                "joined",
+            }
+        }
+        placements = self.repos.placements.list(
+            college_id, {"drive_id": drive_id}, order_by=None
+        )
+        for p in placements:
+            if p.get("offer_status") not in {"withdrawn", "offer_declined"}:
+                selected_ids.add(p["student_id"])
+
+        if not selected_ids or not self.notification_service:
+            return 0
+
+        students = {
+            s["id"]: s
+            for s in self.repos.students.list(college_id, order_by=None)
+        }
+        d_date = drive.get("drive_date") or "TBA"
+        d_time = drive.get("reporting_time") or "TBA"
+        d_venue = drive.get("venue_or_link") or "TBA"
+        dedup = f"drive_schedule:{drive_id}:{d_date}:{d_time}:{d_venue}"
+        notified = 0
+        for sid in selected_ids:
+            st = students.get(sid)
+            if not st:
+                continue
+            self.notification_service.notify_student(
+                college_id,
+                st,
+                category="drive_schedule",
+                title=f"Drive Schedule Confirmed: {drive['company_name']} — {drive['drive_name']}",
+                message=(
+                    f"Congratulations! Your drive schedule for {drive['drive_name']} is confirmed: "
+                    f"Date: {d_date}, Time: {d_time}, Venue/Link: {d_venue}."
+                ),
+                dedup_key=dedup,
+            )
+            notified += 1
+        return notified
 
     def _notify_eligible_students_of_drive(
         self, college_id: str, drive_id: str

@@ -232,3 +232,150 @@ def test_dynamic_jd_documents_sync_drive_and_deadline_selection_with_relevance_w
     assert report["has_irrelevant_selections"] is True
     assert "4 relevant" in report["warning_message"]
     assert "6 irrelevant" in report["warning_message"]
+
+    # 7. Admin adds drive date & time -> notifies ONLY selected candidates (NOT rejected student 12)
+    sched_resp = admin_client.put(
+        f"/api/admin/drives/{drive_id}",
+        json={
+            "drive_date": "2026-12-20",
+            "reporting_time": "09:30 AM",
+            "venue_or_link": "BMSIT Main Auditorium",
+        },
+    )
+    assert sched_resp.status_code == 200
+    st1_sched = students[0]["client"].get("/api/student/notifications").get_json()["notifications"]
+    assert any("Drive Schedule Confirmed" in n["title"] for n in st1_sched)
+    st12_sched = students[11]["client"].get("/api/student/notifications").get_json()["notifications"]
+    assert not any("Drive Schedule Confirmed" in n["title"] for n in st12_sched)
+
+
+def test_branch_targeting_use_for_ats_document_selection_and_branches_config(
+    app_instance, admin_client
+):
+    client = app_instance.test_client()
+    branches_js = client.get("/static/js/branches.js").get_data(as_text=True)
+    for br in ("CSE", "ECE", "AIML", "CSBS", "EEE", "CIVIL", "MECH"):
+        assert br in branches_js
+    assert "/static/js/branches.js" in client.get("/admin").get_data(as_text=True)
+    assert "/static/js/branches.js" in client.get("/student").get_data(as_text=True)
+
+    batch_id = admin_client.post(
+        "/api/admin/batches",
+        json={
+            "name": "2027-2028",
+            "academic_year": "2027-2028",
+            "graduation_year": 2028,
+            "start_year": 2024,
+            "end_year": 2028,
+        },
+    ).get_json()["batch"]["id"]
+
+    company_id = admin_client.post(
+        "/api/admin/companies",
+        json={"name": "BranchCorp", "industry": "Cloud"},
+    ).get_json()["company"]["id"]
+
+    # Create one CSE student and one MECH student
+    for usn, branch, email in (
+        ("1BY24CS001", "CSE", "cse1@bmsit.ac.in"),
+        ("1BY24ME001", "MECH", "mech1@bmsit.ac.in"),
+    ):
+        assert (
+            admin_client.post(
+                "/api/admin/students",
+                json={
+                    "batch_id": batch_id,
+                    "id_card_number": f"ID-{usn}",
+                    "usn": usn,
+                    "full_name": f"Student {branch}",
+                    "email": email,
+                    "dob": "2006-05-10",
+                    "branch": branch,
+                    "cgpa": 8.9,
+                    "active_backlogs": 0,
+                },
+            ).status_code
+            == 201
+        )
+
+    cse_client = CsrfClient(app_instance.test_client())
+    mech_client = CsrfClient(app_instance.test_client())
+    assert (
+        cse_client.post(
+            "/api/auth/student/login",
+            json={"email": "cse1@bmsit.ac.in", "dob": "2006-05-10", "id_card_number": "ID-1BY24CS001"},
+        ).status_code
+        == 200
+    )
+    assert (
+        mech_client.post(
+            "/api/auth/student/login",
+            json={"email": "mech1@bmsit.ac.in", "dob": "2006-05-10", "id_card_number": "ID-1BY24ME001"},
+        ).status_code
+        == 200
+    )
+
+    # Admin creates & publishes JD targeting ONLY ["CSE", "AIML"] without specifying batches
+    # (should auto-target active batches and appear ONLY in CSE/AIML student tabs, NOT MECH)
+    future_dl = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat()
+    jd_resp = admin_client.post(
+        "/api/admin/jds",
+        json={
+            "company_id": company_id,
+            "title": "Cloud Engineer",
+            "role_name": "Cloud Engineer",
+            "description_text": "Python, Flask, SQL microservices.",
+            "required_skills": ["Python", "Flask", "SQL"],
+            "min_cgpa": 7.0,
+            "max_active_backlogs": 0,
+            "eligible_branches": ["CSE", "AIML"],
+            "required_documents": [
+                {"field_name": "BioNote", "file_type": "pdf", "required": True, "use_for_ats": False},
+                {"field_name": "TechDossier", "file_type": "pdf", "required": True, "use_for_ats": True},
+            ],
+            "submission_deadline": future_dl,
+            "target_candidates_count": 1,
+            "min_ats_relevance_score": 50.0,
+            "status": "published",
+            "sync_drive": True,
+        },
+    )
+    assert jd_resp.status_code == 201
+    jd = jd_resp.get_json()["jd"]
+
+    # CSE sees the drive; MECH does NOT
+    cse_drives = cse_client.get("/api/student/dashboard").get_json()["eligible_drives"]
+    mech_drives = mech_client.get("/api/student/dashboard").get_json()["eligible_drives"]
+    assert len(cse_drives) == 1
+    assert mech_drives == []
+    drive_id = cse_drives[0]["id"]
+
+    # CSE student uploads BioNote (no matching skills, use_for_ats=False)
+    # and TechDossier (matching Python/Flask/SQL/Project/Intern, use_for_ats=True)
+    app_resp = cse_client.post(
+        f"/api/student/drives/{drive_id}/apply",
+        data={
+            "doc_BioNote": (io.BytesIO(make_pdf_bytes("Sports club president and music")), "bio.pdf"),
+            "doc_TechDossier": (
+                io.BytesIO(
+                    make_pdf_bytes(
+                        "Python Flask SQL backend developer Project: CloudAPI Intern: SRE Intern"
+                    )
+                ),
+                "tech.pdf",
+            ),
+        },
+        content_type="multipart/form-data",
+    )
+    assert app_resp.status_code == 201
+
+    # Trigger deadline selection -> uses TechDossier ONLY (so ATS score >= 50, relevant_count == 1)
+    proc = admin_client.post(
+        f"/api/admin/drives/{drive_id}/process-deadline",
+        json={"force": True},
+    )
+    assert proc.status_code == 200
+    report = proc.get_json()["report"]
+    assert report["selected_count"] == 1
+    assert report["relevant_count"] == 1
+    assert report["irrelevant_count"] == 0

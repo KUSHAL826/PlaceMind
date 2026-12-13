@@ -135,35 +135,62 @@ class AIService:
                 resumes[0] if resumes else None
             )
 
-        # Fallback/augment with dynamic application documents submitted for this drive
+        # Evaluate dynamic application documents, honoring admin's `use_for_ats` flags
         app_docs = self.repos.app_documents.list(
             college_id,
             {"drive_id": drive_id, "student_id": student_id},
             order_by="uploaded_at",
             desc=False,
         )
+        req_docs = drive.get("required_documents") or (jd.get("required_documents") if jd else []) or []
+        ats_fields = {
+            str(d.get("field_name") or "").strip().lower()
+            for d in req_docs
+            if d.get("use_for_ats")
+        }
+        if ats_fields:
+            target_app_docs = [
+                d
+                for d in app_docs
+                if str(d.get("field_name") or "").strip().lower() in ats_fields
+            ]
+        else:
+            target_app_docs = app_docs
+
         app_doc_texts = [
             f"[{d['field_name']}]\n{d['extracted_text']}"
-            for d in app_docs
+            for d in target_app_docs
             if (d.get("extracted_text") or "").strip()
         ]
         resume_text = ""
         resume_sha = ""
         effective_resume_id = None
         ocr_required = False
-        if resume:
-            effective_resume_id = resume["id"]
-            resume_text = resume.get("extracted_text", "")
-            resume_sha = resume.get("sha256_hash", "")
-            ocr_required = bool(resume.get("ocr_required"))
-        if app_doc_texts:
-            combined_docs = "\n\n".join(app_doc_texts)
-            if not resume_text.strip():
-                resume_text = combined_docs
-                resume_sha = app_docs[0].get("sha256_hash", "")
-                ocr_required = False
-            else:
-                resume_text = f"{resume_text}\n\n{combined_docs}"
+        if ats_fields and app_doc_texts:
+            # Admin explicitly selected specific uploaded document fields for ATS analysis
+            resume_text = "\n\n".join(app_doc_texts)
+            resume_sha = ":".join(d.get("sha256_hash", "") for d in target_app_docs)
+            ocr_required = False
+            if resume and any(
+                "resume" in f for f in ats_fields
+            ):
+                effective_resume_id = resume["id"]
+        else:
+            if resume:
+                effective_resume_id = resume["id"]
+                resume_text = resume.get("extracted_text", "")
+                resume_sha = resume.get("sha256_hash", "")
+                ocr_required = bool(resume.get("ocr_required"))
+            if app_doc_texts:
+                combined_docs = "\n\n".join(app_doc_texts)
+                if not resume_text.strip():
+                    resume_text = combined_docs
+                    resume_sha = ":".join(
+                        d.get("sha256_hash", "") for d in target_app_docs
+                    )
+                    ocr_required = False
+                else:
+                    resume_text = f"{resume_text}\n\n{combined_docs}"
         if not resume and not app_doc_texts:
             raise ServiceError("Student has not uploaded a resume or required documents yet.", 400)
 
@@ -183,7 +210,7 @@ class AIService:
                     "student_id": student_id,
                     "application_id": application_id,
                     "resume_id": effective_resume_id,
-                    "embedding_entity_id": effective_resume_id or (app_docs[0]["id"] if app_docs else student_id),
+                    "embedding_entity_id": effective_resume_id or (target_app_docs[0]["id"] if target_app_docs else student_id),
                     "resume_sha256": resume_sha,
                     "resume_text": resume_text,
                     "ocr_required": ocr_required,

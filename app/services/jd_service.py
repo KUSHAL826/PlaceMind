@@ -44,11 +44,15 @@ def _validate_required_documents(raw: Any) -> list[dict[str, Any]]:
             raise ServiceError(
                 f"Invalid file type '{ftype}' for '{name}'. Allowed: pdf, word, csv, image."
             )
+        default_ats = ftype in {"pdf", "word", "csv"}
         cleaned.append(
             {
                 "field_name": name,
                 "file_type": ftype,
                 "required": bool(item.get("required", True)),
+                "use_for_ats": bool(
+                    item["use_for_ats"] if "use_for_ats" in item else default_ats
+                ),
             }
         )
     return cleaned
@@ -137,9 +141,13 @@ class JDService:
                 cleaned[list_field] = _parse_str_list(payload[list_field])
 
         if "eligible_branches" in payload:
-            cleaned["eligible_branches"] = [
-                b.upper() for b in _parse_str_list(payload["eligible_branches"])
-            ]
+            cleaned["eligible_branches"] = list(
+                dict.fromkeys(
+                    b.strip().upper()
+                    for b in _parse_str_list(payload["eligible_branches"])
+                    if b.strip()
+                )
+            )
 
         if "eligible_batch_ids" in payload:
             batch_ids = _parse_str_list(payload["eligible_batch_ids"])

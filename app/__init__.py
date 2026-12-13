@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import gzip
 import threading
 import time
 from typing import Any
 
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request
 
 from app.ai.llm.gemini_client import GeminiLangChainGateway, LLMGateway
 from app.ai.vectorstore import FAISSVectorStoreManager
@@ -86,6 +87,8 @@ def create_app(
         static_folder="static",
     )
     app.config.update(cfg.to_flask_mapping())
+    if cfg.APP_ENV != "testing":
+        app.config.setdefault("SEND_FILE_MAX_AGE_DEFAULT", 300)
 
     db = create_database_store(cfg)
     storage = create_storage_store(cfg)
@@ -165,6 +168,44 @@ def create_app(
         ).start()
 
     register_security_hooks(app)
+
+    @app.after_request
+    def _compress_text_responses(response):
+        if (
+            response.direct_passthrough
+            or response.status_code < 200
+            or response.status_code in (204, 304)
+            or "Content-Encoding" in response.headers
+        ):
+            return response
+        accept_enc = request.headers.get("Accept-Encoding", "")
+        if "gzip" not in accept_enc.lower():
+            return response
+        ctype = response.headers.get("Content-Type", "")
+        if not any(
+            t in ctype
+            for t in (
+                "application/json",
+                "text/html",
+                "text/css",
+                "application/javascript",
+                "text/javascript",
+            )
+        ):
+            return response
+        body = response.get_data()
+        if len(body) < 1024:
+            return response
+        compressed = gzip.compress(body, compresslevel=5)
+        if len(compressed) >= len(body):
+            return response
+        response.set_data(compressed)
+        response.headers["Content-Encoding"] = "gzip"
+        response.headers["Content-Length"] = str(len(compressed))
+        vary = response.headers.get("Vary", "")
+        if "Accept-Encoding" not in vary:
+            response.headers["Vary"] = f"{vary}, Accept-Encoding".strip(", ")
+        return response
 
     app.register_blueprint(web_bp)
     app.register_blueprint(auth_bp)

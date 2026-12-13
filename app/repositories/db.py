@@ -818,6 +818,46 @@ class SupabaseStore(DatabaseStore):
 
         self.client = create_client(url, service_role_key)
 
+    @staticmethod
+    def _req_cache() -> dict[str, dict[Any, Any]] | None:
+        try:
+            from flask import g, has_request_context
+        except ImportError:
+            return None
+        if not has_request_context():
+            return None
+        cache = getattr(g, "_sb_req_cache", None)
+        if cache is None:
+            cache = {}
+            g._sb_req_cache = cache
+        return cache
+
+    @staticmethod
+    def _invalidate_req_cache(table: str) -> None:
+        cache = SupabaseStore._req_cache()
+        if cache is not None:
+            cache.pop(table, None)
+
+    @staticmethod
+    def _make_key(
+        op: str,
+        filters: dict[str, Any] | None,
+        order_by: str | None = None,
+        desc: bool = False,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> tuple[Any, ...]:
+        norm_filters = tuple(
+            sorted(
+                (
+                    k,
+                    tuple(v) if isinstance(v, (list, tuple, set)) else v,
+                )
+                for k, v in (filters or {}).items()
+            )
+        )
+        return (op, norm_filters, order_by, desc, limit, offset)
+
     def _apply_filters(self, query: Any, filters: dict[str, Any] | None) -> Any:
         if not filters:
             return query
@@ -844,6 +884,12 @@ class SupabaseStore(DatabaseStore):
         limit: int | None = None,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
+        cache = self._req_cache()
+        key = None
+        if cache is not None:
+            key = self._make_key("all", filters, order_by, desc, limit, offset)
+            if key in cache.get(table, {}):
+                return [dict(r) for r in cache[table][key]]
         try:
             query = self.client.table(table).select("*")
             query = self._apply_filters(query, filters)
@@ -852,16 +898,28 @@ class SupabaseStore(DatabaseStore):
             if limit is not None:
                 query = query.range(offset, offset + limit - 1)
             resp = query.execute()
-            return list(resp.data or [])
+            rows = list(resp.data or [])
+            if cache is not None and key is not None:
+                cache.setdefault(table, {})[key] = [dict(r) for r in rows]
+            return rows
         except Exception as exc:
             raise DatabaseError(f"Supabase read error on {table}: {exc}") from exc
 
     def count(self, table: str, filters: dict[str, Any] | None = None) -> int:
+        cache = self._req_cache()
+        key = None
+        if cache is not None:
+            key = self._make_key("count", filters)
+            if key in cache.get(table, {}):
+                return int(cache[table][key])
         try:
             query = self.client.table(table).select("id", count="exact")
             query = self._apply_filters(query, filters)
             resp = query.limit(1).execute()
-            return int(resp.count or 0)
+            cnt = int(resp.count or 0)
+            if cache is not None and key is not None:
+                cache.setdefault(table, {})[key] = cnt
+            return cnt
         except Exception as exc:
             raise DatabaseError(f"Supabase count error on {table}: {exc}") from exc
 
@@ -870,6 +928,7 @@ class SupabaseStore(DatabaseStore):
         payload.setdefault("id", new_uuid())
         try:
             resp = self.client.table(table).insert(payload).execute()
+            self._invalidate_req_cache(table)
             rows = resp.data or []
             if not rows:
                 raise DatabaseError(f"Supabase insert returned no rows for {table}")
@@ -889,6 +948,7 @@ class SupabaseStore(DatabaseStore):
             query = self.client.table(table).update(data)
             query = self._apply_filters(query, filters)
             resp = query.execute()
+            self._invalidate_req_cache(table)
             return list(resp.data or [])
         except Exception as exc:
             msg = str(exc)
@@ -903,6 +963,7 @@ class SupabaseStore(DatabaseStore):
             query = self.client.table(table).delete()
             query = self._apply_filters(query, filters)
             resp = query.execute()
+            self._invalidate_req_cache(table)
             return len(resp.data or [])
         except Exception as exc:
             msg = str(exc)

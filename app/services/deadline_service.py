@@ -40,15 +40,12 @@ class DeadlineService:
         """Find and process all drives whose application deadline has passed."""
         reports: list[dict[str, Any]] = []
         now = datetime.now(timezone.utc)
-        colleges = (
-            [self.repos.colleges.get_by_id(college_id)]
+        college_ids = (
+            [college_id]
             if college_id
-            else self.repos.colleges.list_active()
+            else [c["id"] for c in self.repos.colleges.list_active()]
         )
-        for col in colleges:
-            if not col:
-                continue
-            cid = col["id"]
+        for cid in college_ids:
             drives = self.repos.drives.list(cid, order_by=None)
             for dr in drives:
                 if dr.get("status") not in {"published", "applications_closed"}:

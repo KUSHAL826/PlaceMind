@@ -22,7 +22,7 @@
       $("student-sidebar").classList.toggle("open");
     });
     $("student-refresh-btn").addEventListener("click", async () => {
-      await renderSection();
+      await renderSection(true);
       PM.toast("Refreshed", "success");
     });
 
@@ -55,8 +55,7 @@
           id_card_number: $("st-login-password").value.trim(),
         },
       });
-      const me = await PM.request("/api/auth/me");
-      enterPortal(res.user, me.college);
+      enterPortal(res.user, res.college);
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove("hidden");
@@ -66,6 +65,7 @@
   async function handleLogout() {
     await PM.request("/api/auth/logout", { method: "POST" });
     state.user = null;
+    state.dash = null;
     $("student-app-view").classList.add("hidden");
     $("student-auth-view").classList.remove("hidden");
   }
@@ -77,15 +77,19 @@
     $("student-app-view").classList.remove("hidden");
     $("student-user-label").textContent = `${user.full_name} (${user.id_card_number || user.usn})`;
     if (college) $("student-college-name").textContent = college.name;
-    await renderSection();
+    await renderSection(true);
   }
 
-  async function renderSection() {
+  async function renderSection(forceReload = false) {
     $("student-section-title").textContent = SECTION_TITLES[state.section] || "Student";
     const container = $("student-content");
-    container.innerHTML = `<div class="card">Loading...</div>`;
+    if (!state.dash || forceReload) {
+      container.innerHTML = `<div class="card">Loading...</div>`;
+    }
     try {
-      state.dash = await PM.request("/api/student/dashboard");
+      if (!state.dash || forceReload) {
+        state.dash = await PM.request("/api/student/dashboard");
+      }
       const map = {
         overview: renderOverview,
         profile: renderProfile,
@@ -172,7 +176,7 @@
       const payload = Object.fromEntries(new FormData(e.target).entries());
       await PM.request("/api/student/profile", { method: "PUT", body: payload });
       PM.toast("Profile updated", "success");
-      await renderSection();
+      await renderSection(true);
     });
   }
 
@@ -216,7 +220,7 @@
       fd.append("file", $("st-res-file").files[0]);
       await PM.request("/api/student/resumes", { method: "POST", body: fd });
       PM.toast("Resume uploaded & extracted", "success");
-      await renderSection();
+      await renderSection(true);
     });
     container.querySelectorAll(".st-analyze-btn").forEach((b) => {
       b.addEventListener("click", async () => {
@@ -224,7 +228,7 @@
         try {
           await PM.request(`/api/student/resumes/${b.dataset.rid}/analyze`, { method: "POST" });
           PM.toast("AI resume quality analysis complete", "success");
-          await renderSection();
+          await renderSection(true);
         } catch (err) { PM.toast(err.message, "error"); }
         finally { b.disabled = false; }
       });
@@ -275,7 +279,7 @@
               try {
                 await PM.request(`/api/student/drives/${d.id}/apply`, { method: "POST", body: {} });
                 PM.toast("Application submitted!", "success");
-                await renderSection();
+                await renderSection(true);
               } catch (err) { PM.toast(err.message, "error"); }
             }
           });
@@ -304,7 +308,7 @@
       </p>
       ${reqDocs.map((req, idx) => `
         <div class="form-group">
-          <label>${PM.escapeHtml(req.field_name)} (${PM.escapeHtml(req.file_type.toUpperCase())}) ${req.required ? '<span class="req">*</span>' : ""}</label>
+          <label>${PM.escapeHtml(req.field_name)} (${PM.escapeHtml(req.file_type.toUpperCase())}) ${req.use_for_ats ? '<span class="badge badge-blue">Used for ATS</span>' : ""} ${req.required ? '<span class="req">*</span>' : ""}</label>
           <input type="file" data-doc-idx="${idx}" data-field-name="${PM.escapeHtml(req.field_name)}" accept="${acceptForType(req.file_type)}" ${req.required ? "required" : ""}>
         </div>
       `).join("")}
@@ -328,7 +332,7 @@
             await PM.request(`/api/student/drives/${drive.id}/apply`, { method: "POST", body: fd });
             PM.toast("Application & documents submitted!", "success");
             PM.closeModal();
-            await renderSection();
+            await renderSection(true);
           } catch (err) {
             errEl.textContent = err.message;
             errEl.classList.remove("hidden");
@@ -346,8 +350,8 @@
     const div = document.createElement("div");
     div.innerHTML = `
       <p><strong>Company:</strong> ${PM.escapeHtml(drive.company_name)} &middot; <strong>Role:</strong> ${PM.escapeHtml(drive.job_role)}</p>
-      <p><strong>Venue / Link:</strong> ${PM.escapeHtml(drive.venue_or_link || "TBA")} &middot; <strong>Submission Deadline:</strong> ${PM.escapeHtml(drive.application_deadline || "TBA")}</p>
-      ${reqDocs.length ? `<p><strong>Required Student Documents:</strong> ${reqDocs.map((d) => `${PM.escapeHtml(d.field_name)} (${PM.escapeHtml(d.file_type)})`).join(", ")}</p>` : ""}
+      <p><strong>Submission Deadline:</strong> ${PM.escapeHtml(drive.application_deadline || "TBA")} &middot; <strong>Drive Date &amp; Time:</strong> ${PM.escapeHtml(drive.drive_date || "TBA")} ${PM.escapeHtml(drive.reporting_time || "")} &middot; <strong>Venue / Link:</strong> ${PM.escapeHtml(drive.venue_or_link || "TBA")}</p>
+      ${reqDocs.length ? `<p><strong>Required Student Documents:</strong> ${reqDocs.map((d) => `${PM.escapeHtml(d.field_name)} (${PM.escapeHtml(d.file_type)}${d.use_for_ats ? ", ATS" : ""})`).join(", ")}</p>` : ""}
       <div id="st-jd-html"></div>
       <h4>Documents</h4>
       ${(drive.documents || []).map((doc) => `<div><a href="/api/student/documents/${doc.id}/download">${PM.escapeHtml(doc.title)} (${PM.escapeHtml(doc.file_name)})</a></div>`).join("") || "<p>None</p>"}
@@ -451,7 +455,7 @@
     container.querySelectorAll(".st-read-notif").forEach((b) => {
       b.addEventListener("click", async () => {
         await PM.request(`/api/student/notifications/${b.dataset.nid}/read`, { method: "POST" });
-        await renderSection();
+        await renderSection(true);
       });
     });
   }
