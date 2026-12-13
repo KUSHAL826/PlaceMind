@@ -29,7 +29,7 @@ jobs:
 
       - name: Run unit & API test suite
         run: |
-          .venv/bin/pytest -v
+          .venv/bin/python -m pytest -v
 
       - name: Basic security static analysis (Bandit)
         run: |
