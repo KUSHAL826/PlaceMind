@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import functools
+import hashlib
+import hmac
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -174,3 +176,64 @@ def record_audit_log(
             "ip_address": ip_addr[:64],
         },
     )
+
+
+def _ats_signing_key(secret_key: str | None = None) -> bytes:
+    if secret_key:
+        return str(secret_key).encode("utf-8")
+    try:
+        from flask import has_app_context
+
+        if has_app_context():
+            key = current_app.config.get("SECRET_KEY") or ""
+            if key:
+                return str(key).encode("utf-8")
+    except Exception:
+        pass
+    import os
+
+    return (
+        os.environ.get("FLASK_SECRET_KEY")
+        or "placemind-dev-ats-signing-key"
+    ).encode("utf-8")
+
+
+def sign_ats_score(
+    *,
+    college_id: str,
+    drive_id: str,
+    student_id: str,
+    resume_sha256: str,
+    jd_version: int,
+    ats_score: float,
+    secret_key: str | None = None,
+) -> str:
+    """Create an HMAC-SHA256 integrity signature for a precomputed ATS assessment."""
+    payload = (
+        f"{college_id}|{drive_id}|{student_id}|{resume_sha256}|"
+        f"{int(jd_version)}|{round(float(ats_score), 2):.2f}"
+    ).encode("utf-8")
+    return hmac.new(_ats_signing_key(secret_key), payload, hashlib.sha256).hexdigest()
+
+
+def verify_ats_score(
+    assessment: dict[str, Any],
+    *,
+    college_id: str,
+    secret_key: str | None = None,
+) -> bool:
+    """Verify HMAC-SHA256 integrity signature attached to an ATS assessment."""
+    meta = assessment.get("model_metadata") or {}
+    sig = str(meta.get("score_signature") or "").strip()
+    if not sig:
+        return False
+    expected = sign_ats_score(
+        college_id=college_id,
+        drive_id=str(assessment.get("drive_id") or ""),
+        student_id=str(assessment.get("student_id") or ""),
+        resume_sha256=str(assessment.get("resume_sha256") or ""),
+        jd_version=int(assessment.get("jd_version", 1)),
+        ats_score=float(assessment.get("ats_score", 0.0)),
+        secret_key=secret_key,
+    )
+    return hmac.compare_digest(sig, expected)

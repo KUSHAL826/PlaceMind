@@ -694,7 +694,7 @@ def bulk_ai_screen(drive_id: str):
         _cid(), drive_id=drive_id, admin_id=_uid(), run_sync=run_sync
     )
     _audit("bulk_ai_screen", "placement_drive", drive_id, {"job_id": job["id"]})
-    return jsonify({"job": job}), 202 if not run_sync else 200
+    return jsonify({"job": job}), 200 if job.get("status") == "completed" else 202
 
 
 @admin_bp.post("/applications/<application_id>/ai-screen")
@@ -731,13 +731,32 @@ def semantic_search_resumes():
 @admin_bp.get("/ai/vector-stats")
 @require_admin
 def vector_store_stats():
+    cid = _cid()
     faiss_mgr = current_app.extensions.get("faiss")
-    if not faiss_mgr:
-        return jsonify({"resumes": {"indexed_documents": 0, "total_vectors": 0}})
+    faiss_res = (
+        faiss_mgr.stats(cid, "resume")
+        if faiss_mgr
+        else {"indexed_documents": 0, "total_vectors": 0}
+    )
+    faiss_jds = (
+        faiss_mgr.stats(cid, "job_description")
+        if faiss_mgr
+        else {"indexed_documents": 0, "total_vectors": 0}
+    )
+    db_res_count = _repos().embeddings.count(cid, {"entity_type": "resume"})
+    db_jd_count = _repos().embeddings.count(cid, {"entity_type": "job_description"})
     return jsonify(
         {
-            "resumes": faiss_mgr.stats(_cid(), "resume"),
-            "job_descriptions": faiss_mgr.stats(_cid(), "job_description"),
+            "resumes": {
+                "indexed_documents": max(faiss_res["indexed_documents"], db_res_count),
+                "total_vectors": max(faiss_res["total_vectors"], db_res_count),
+                "db_embeddings": db_res_count,
+            },
+            "job_descriptions": {
+                "indexed_documents": max(faiss_jds["indexed_documents"], db_jd_count),
+                "total_vectors": max(faiss_jds["total_vectors"], db_jd_count),
+                "db_embeddings": db_jd_count,
+            },
         }
     )
 

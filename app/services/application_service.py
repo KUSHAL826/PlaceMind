@@ -6,13 +6,18 @@ import hashlib
 from typing import Any
 
 from app.ai.document_extractor import ExtractionError, extract_resume_text
+from app.ai.embeddings.semantic import SemanticMatcher
 from app.repositories import (
     DuplicateRecordError,
     RepositoryRegistry,
     StorageStore,
     utc_now_iso,
 )
-from app.security import FileValidationError, validate_typed_student_document
+from app.security import (
+    FileValidationError,
+    validate_typed_student_document,
+    verify_ats_score,
+)
 from app.services.batch_service import ServiceError
 
 
@@ -25,11 +30,18 @@ class ApplicationService:
         drive_service: Any,
         notification_service: Any = None,
         storage: StorageStore | None = None,
+        gateway: Any = None,
+        ai_service: Any = None,
     ) -> None:
         self.repos = repos
         self.drive_service = drive_service
         self.notification_service = notification_service
         self.storage = storage
+        self.gateway = gateway
+        self.ai_service = ai_service
+
+    def set_ai_service(self, ai_service: Any) -> None:
+        self.ai_service = ai_service
 
     def apply_to_drive(
         self,
@@ -194,8 +206,39 @@ class ApplicationService:
                 },
             )
             saved_docs.append(doc_rec)
+            # Immediately embed text-extractable job documents on upload & reuse in admin search/shortlisting
+            if self.gateway and extracted_text.strip():
+                try:
+                    SemanticMatcher(self.repos, self.gateway).get_or_create_embedding(
+                        college_id,
+                        entity_type="resume",
+                        entity_id=doc_rec["id"],
+                        text=extracted_text,
+                    )
+                except Exception:
+                    pass
+
+        # Immediately compute & cryptographically sign this student's ATS score for the applied job
+        precomputed_assessment = None
+        if self.ai_service:
+            try:
+                precomputed_assessment = self.ai_service.run_ats_for_candidate(
+                    college_id,
+                    drive_id=drive_id,
+                    student_id=student_id,
+                    application_id=app_row["id"],
+                    resume_id=selected_resume_id,
+                    computed_stage="student_application",
+                )
+                refreshed = self.repos.applications.get(college_id, app_row["id"])
+                if refreshed:
+                    app_row = refreshed
+            except Exception:
+                precomputed_assessment = None
 
         app_row["submitted_documents"] = saved_docs
+        if precomputed_assessment:
+            app_row["ats_score"] = precomputed_assessment.get("ats_score")
         return app_row
 
     def download_application_document(
@@ -299,6 +342,8 @@ class ApplicationService:
                     "drive_name": dr.get("drive_name", ""),
                     "company_name": comp_name,
                     "ats_score": ai["ats_score"] if ai else None,
+                    "score_verified": verify_ats_score(ai, college_id=college_id) if ai else False,
+                    "score_source": (ai.get("model_metadata") or {}).get("score_source", "") if ai else "",
                     "resume_quality_score": qa["quality_score"] if qa else None,
                     "matching_skills": ai.get("matching_skills", []) if ai else [],
                     "missing_skills": ai.get("missing_skills", []) if ai else [],

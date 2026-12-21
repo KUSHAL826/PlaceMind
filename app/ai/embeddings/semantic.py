@@ -33,7 +33,16 @@ class SemanticMatcher:
             if isinstance(emb, list) and emb:
                 return [float(x) for x in emb]
 
-        vec = self.gateway.embed_text(text)
+        # Reuse identical content embedding across resume copies to skip redundant API calls
+        same_hash = self.repos.embeddings.find_one(
+            college_id, {"entity_type": entity_type, "content_hash": content_hash}
+        )
+        vec: list[float] = []
+        if same_hash and isinstance(same_hash.get("embedding"), list) and same_hash.get("embedding"):
+            vec = [float(x) for x in same_hash["embedding"]]
+        else:
+            vec = self.gateway.embed_text(text)
+
         if not vec:
             return []
         if existing:

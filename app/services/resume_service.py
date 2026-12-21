@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.ai.document_extractor import ExtractionError, extract_resume_text
+from app.ai.embeddings.semantic import SemanticMatcher
 from app.repositories import RepositoryRegistry, StorageStore, utc_now_iso
 from app.security import FileValidationError, validate_resume_file
 from app.services.batch_service import ServiceError
@@ -18,10 +19,12 @@ class ResumeService:
         repos: RepositoryRegistry,
         storage: StorageStore,
         faiss_manager: Any = None,
+        gateway: Any = None,
     ) -> None:
         self.repos = repos
         self.storage = storage
         self.faiss_manager = faiss_manager
+        self.gateway = gateway
 
     def upload_resume(
         self,
@@ -83,6 +86,16 @@ class ResumeService:
             },
         )
         resume["layout_notes"] = extracted.layout_notes
+        if self.gateway and not extracted.ocr_required and extracted.text:
+            try:
+                SemanticMatcher(self.repos, self.gateway).get_or_create_embedding(
+                    college_id,
+                    entity_type="resume",
+                    entity_id=resume["id"],
+                    text=extracted.text,
+                )
+            except Exception:
+                pass
         if self.faiss_manager and not extracted.ocr_required and extracted.text:
             try:
                 self.faiss_manager.index_document(

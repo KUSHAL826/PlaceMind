@@ -115,10 +115,14 @@ def create_app(
     drive_svc = DriveService(repos, notif_svc)
     jd_svc.set_drive_service(drive_svc)
     round_svc = RoundService(repos, storage, notif_svc)
-    app_svc = ApplicationService(repos, drive_svc, notif_svc, storage=storage)
+    app_svc = ApplicationService(
+        repos, drive_svc, notif_svc, storage=storage, gateway=gateway
+    )
     placement_svc = PlacementService(repos, notif_svc)
     analytics_svc = AnalyticsService(repos, drive_svc)
-    resume_svc = ResumeService(repos, storage, faiss_manager=faiss_manager)
+    resume_svc = ResumeService(
+        repos, storage, faiss_manager=faiss_manager, gateway=gateway
+    )
     ai_svc = AIService(
         repos,
         storage,
@@ -127,6 +131,7 @@ def create_app(
         job_svc,
         faiss_manager=faiss_manager,
     )
+    app_svc.set_ai_service(ai_svc)
     deadline_svc = DeadlineService(repos, drive_svc, ai_svc, notif_svc)
 
     app.extensions["config_obj"] = cfg

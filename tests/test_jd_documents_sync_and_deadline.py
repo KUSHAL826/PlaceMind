@@ -500,3 +500,39 @@ def test_job_specific_resume_required_on_apply_and_used_for_ats_selection(
     assert report["selected_count"] == 1
     assert report["relevant_count"] == 1
     assert report["irrelevant_count"] == 0
+
+    # 5. Verify persistent student-side embedding, HMAC score signature, tamper detection,
+    #    instant verified Admin shortlisting without re-running LLM, and DB semantic search
+    repos = app_instance.extensions["repos"]
+    from app.security import verify_ats_score
+
+    apps_admin = admin_client.get(f"/api/admin/applications?drive_id={drive_id}").get_json()["applications"]
+    assert len(apps_admin) == 1
+    assert apps_admin[0]["score_verified"] is True
+    assert apps_admin[0]["score_source"] == "student_application"
+    assert apps_admin[0]["ats_score"] >= 75
+
+    # Student's uploaded job resume embedding persisted in document_embeddings
+    cid = apps_admin[0]["college_id"]
+    embs = repos.embeddings.list(cid, {"entity_type": "resume"})
+    assert len(embs) >= 1
+
+    # Admin bulk ATS returns completed synchronously (0 LLM work) when all applicants are already verified
+    instant_bulk = admin_client.post(f"/api/admin/drives/{drive_id}/ai-screen", json={"sync": False})
+    assert instant_bulk.status_code == 200
+    assert instant_bulk.get_json()["job"]["status"] == "completed"
+    assert instant_bulk.get_json()["job"]["result"]["already_scored"] == 1
+
+    # Admin semantic search reuses student-side persisted embeddings
+    search_resp = admin_client.post(
+        "/api/admin/ai/semantic-search",
+        json={"query": "Python Flask SQL backend", "branch": "CSE", "top_k": 5},
+    )
+    assert search_resp.status_code == 200
+    assert len(search_resp.get_json()["results"]) == 1
+    assert search_resp.get_json()["results"][0]["metadata"]["usn"] == "1BY25CS001"
+
+    # Tampered ATS score fails cryptographic verification
+    assessment = repos.ai_assessments.find_one(cid, {"drive_id": drive_id})
+    tampered = {**assessment, "ats_score": 99.99}
+    assert verify_ats_score(tampered, college_id=cid, secret_key=app_instance.config["SECRET_KEY"]) is False

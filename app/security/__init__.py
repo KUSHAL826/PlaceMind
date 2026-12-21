@@ -9,6 +9,8 @@ from app.security.auth import (
     require_auth,
     require_student,
     set_authenticated_session,
+    sign_ats_score,
+    verify_ats_score,
     verify_password,
 )
 from app.security.file_validation import (
@@ -52,12 +54,14 @@ __all__ = [
     "sanitize_html",
     "sanitize_request_base_url",
     "set_authenticated_session",
+    "sign_ats_score",
     "validate_drive_document",
     "validate_excel_file",
     "validate_external_url",
     "validate_logo_image",
     "validate_resume_file",
     "validate_typed_student_document",
+    "verify_ats_score",
     "verify_csrf_token",
     "verify_password",
 ]

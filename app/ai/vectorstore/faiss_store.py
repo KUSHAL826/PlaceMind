@@ -9,7 +9,6 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
 
 from app.ai.chunking import DocumentChunker
@@ -63,12 +62,14 @@ class FAISSVectorStoreManager:
             json.dumps(manifest, indent=2), encoding="utf-8"
         )
 
-    def _get_store(self, college_id: str, entity_type: str) -> FAISS | None:
+    def _get_store(self, college_id: str, entity_type: str) -> Any | None:
         key = (college_id, entity_type)
         if key in self._stores:
             return self._stores[key]
         idx_dir = self._index_path(college_id, entity_type)
         if (idx_dir / "index.faiss").exists():
+            from langchain_community.vectorstores import FAISS
+
             store = FAISS.load_local(
                 str(idx_dir),
                 self.embeddings,
@@ -79,7 +80,7 @@ class FAISSVectorStoreManager:
         return None
 
     def _persist_store(
-        self, college_id: str, entity_type: str, store: FAISS
+        self, college_id: str, entity_type: str, store: Any
     ) -> None:
         idx_dir = self._index_path(college_id, entity_type)
         idx_dir.mkdir(parents=True, exist_ok=True)
@@ -130,6 +131,8 @@ class FAISSVectorStoreManager:
                     pass
 
             if store is None:
+                from langchain_community.vectorstores import FAISS
+
                 store = FAISS.from_documents(docs, self.embeddings)
                 docstore_ids = list(store.index_to_docstore_id.values())
             else:
@@ -234,11 +237,11 @@ class FAISSVectorStoreManager:
         return ranked[:k]
 
     def stats(self, college_id: str, entity_type: str) -> dict[str, Any]:
-        """Return index statistics for monitoring and testing."""
+        """Return index statistics from manifest without loading binary FAISS index into RAM."""
         with self._lock:
             manifest = self._load_manifest(college_id, entity_type)
-            store = self._get_store(college_id, entity_type)
+            total_chunks = sum(int(v.get("chunks", 0)) for v in manifest.values())
             return {
                 "indexed_documents": len(manifest),
-                "total_vectors": int(store.index.ntotal) if store else 0,
+                "total_vectors": total_chunks,
             }

@@ -11,6 +11,7 @@ from app.ai.llm.gemini_client import LLMGateway
 from app.ai.prompts.templates import ATS_SCREENING_PROMPT
 from app.ai.schemas.models import ATSAssessmentOutput
 from app.repositories import RepositoryRegistry, utc_now_iso
+from app.security import sign_ats_score, verify_ats_score
 from app.services.drive_service import DEFAULT_ATS_WEIGHTS
 
 
@@ -34,6 +35,7 @@ class ATSMatchingState(TypedDict, total=False):
     ats_output: dict[str, Any]
     weighted_score: float
     execution_id: str
+    computed_stage: str
     skip_cached: bool
     saved_assessment: dict[str, Any]
 
@@ -58,6 +60,7 @@ def build_ats_matching_graph(
             existing
             and existing.get("resume_sha256") == state["resume_sha256"]
             and int(existing.get("jd_version", 1)) == jd_version
+            and verify_ats_score(existing, college_id=college_id)
         ):
             repos.ai_executions.update_by_id(
                 college_id,
@@ -171,6 +174,14 @@ def build_ats_matching_graph(
             college_id,
             {"drive_id": state["drive_id"], "student_id": state["student_id"]},
         )
+        sig = sign_ats_score(
+            college_id=college_id,
+            drive_id=state["drive_id"],
+            student_id=state["student_id"],
+            resume_sha256=state["resume_sha256"],
+            jd_version=int(jd.get("current_version", 1)),
+            ats_score=state["weighted_score"],
+        )
         payload = {
             "drive_id": state["drive_id"],
             "student_id": state["student_id"],
@@ -192,6 +203,8 @@ def build_ats_matching_graph(
                 "semantic_similarity": state.get("semantic_similarity", 0.0),
                 "eligible": state.get("is_eligible", True),
                 "eligibility_reasons": state.get("eligibility_reasons", []),
+                "score_signature": sig,
+                "score_source": state.get("computed_stage") or "ats_screening",
                 "disclaimer": "ATS score represents resume-to-JD compatibility, not final selection probability.",
             },
             "workflow_execution_id": state["execution_id"],

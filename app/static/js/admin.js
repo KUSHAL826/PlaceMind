@@ -1488,7 +1488,7 @@
             <td>${PM.escapeHtml(a.batch_name)} / ${PM.escapeHtml(a.branch)}</td>
             <td>${a.cgpa}</td>
             <td>${PM.escapeHtml(a.company_name)} — ${PM.escapeHtml(a.drive_name)}</td>
-            <td>${a.ats_score != null ? `${a.ats_score}%` : "-"}</td>
+            <td>${a.ats_score != null ? `<strong>${a.ats_score}%</strong> ${a.score_verified ? '<span class="badge badge-green">Verified</span>' : ""}` : "-"}</td>
             <td>${a.resume_quality_score != null ? `${a.resume_quality_score}/100` : "-"}</td>
             <td><span class="${PM.badgeClass(a.status)}">${PM.escapeHtml(a.status)}</span></td>
             <td></td>
@@ -1567,8 +1567,13 @@
       if (!did) { PM.toast("Select a placement drive first.", "error"); return; }
       btn.disabled = true;
       try {
-        await PM.request(`/api/admin/drives/${did}/ai-screen`, { method: "POST", body: { sync: false } });
-        PM.toast("Bulk LangGraph ATS screening queued in background", "success");
+        const res = await PM.request(`/api/admin/drives/${did}/ai-screen`, { method: "POST", body: { sync: false } });
+        const job = res.job || {};
+        if (job.status === "completed") {
+          PM.toast(`Verified precomputed ATS scores for ${job.result?.succeeded ?? 0} applicant(s)`, "success");
+        } else {
+          PM.toast("Bulk LangGraph ATS screening queued for remaining unscored applicants", "success");
+        }
         await renderAIScreening(container);
       } catch (err) {
         PM.toast(err.message || "Failed to queue bulk ATS screening", "error");
@@ -1581,23 +1586,31 @@
         if (state.section === "ai_screening") renderAIScreening(container);
       }, 3000);
     }
-    $("faiss-search-btn").addEventListener("click", async () => {
+    $("faiss-search-btn").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
       const q = $("faiss-query").value.trim();
       if (!q) { PM.toast("Enter a semantic query.", "error"); return; }
-      const { results } = await PM.request("/api/admin/ai/semantic-search", {
-        method: "POST",
-        body: {
-          query: q,
-          batch_id: state.filters.batch_id || null,
-          branch: state.filters.branch || null,
-          top_k: 10,
-        },
-      });
-      $("faiss-results").innerHTML = results.length
-        ? `<div class="table-wrap"><table><thead><tr><th>Student</th><th>USN / Branch</th><th>Similarity</th><th>Matched Chunk Snippet</th></tr></thead><tbody>
-            ${results.map((r) => `<tr><td>${PM.escapeHtml(r.metadata?.full_name || r.entity_id)}</td><td>${PM.escapeHtml(r.metadata?.usn || "-")} / ${PM.escapeHtml(r.metadata?.branch || "-")}</td><td><strong>${r.score}%</strong></td><td><small>${PM.escapeHtml(r.matched_chunks?.[0]?.snippet || "")}</small></td></tr>`).join("")}
-          </tbody></table></div>`
-        : `<div class="empty-state">No matching resume chunks found in FAISS index.</div>`;
+      btn.disabled = true;
+      try {
+        const { results } = await PM.request("/api/admin/ai/semantic-search", {
+          method: "POST",
+          body: {
+            query: q,
+            batch_id: state.filters.batch_id || null,
+            branch: state.filters.branch || null,
+            top_k: 10,
+          },
+        });
+        $("faiss-results").innerHTML = results.length
+          ? `<div class="table-wrap"><table><thead><tr><th>Student</th><th>USN / Branch</th><th>Similarity</th><th>Matched Chunk Snippet</th></tr></thead><tbody>
+              ${results.map((r) => `<tr><td>${PM.escapeHtml(r.metadata?.full_name || r.entity_id)}</td><td>${PM.escapeHtml(r.metadata?.usn || "-")} / ${PM.escapeHtml(r.metadata?.branch || "-")}</td><td><strong>${r.score}%</strong></td><td><small>${PM.escapeHtml(r.matched_chunks?.[0]?.snippet || "")}</small></td></tr>`).join("")}
+            </tbody></table></div>`
+          : `<div class="empty-state">No matching resume embeddings found.</div>`;
+      } catch (err) {
+        PM.toast(err.message || "Semantic search failed", "error");
+      } finally {
+        btn.disabled = false;
+      }
     });
   }
 
@@ -1651,7 +1664,7 @@
                     <td><strong>${PM.escapeHtml(c.student_usn)}</strong><div>${PM.escapeHtml(c.student_name)}</div></td>
                     <td>${PM.escapeHtml(c.batch_name)} / ${PM.escapeHtml(c.branch)}</td>
                     <td>${c.cgpa}</td>
-                    <td><strong>${c.ats_score != null ? `${c.ats_score}%` : "-"}</strong></td>
+                    <td><strong>${c.ats_score != null ? `${c.ats_score}%` : "-"}</strong> ${c.score_verified ? '<span class="badge badge-green">Verified</span>' : ""}</td>
                     <td>${c.resume_quality_score != null ? c.resume_quality_score : "-"}</td>
                     <td>${c.ai_recommended ? '<span class="badge badge-blue">Recommended</span>' : "-"}</td>
                     <td><span class="${PM.badgeClass(c.status)}">${PM.escapeHtml(c.status)}</span></td>

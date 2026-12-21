@@ -11,8 +11,9 @@ from app.ai.graphs import (
     build_interview_prep_graph,
     build_resume_quality_graph,
 )
-from app.ai.llm.gemini_client import AIServiceError, LLMGateway
+from app.ai.llm.gemini_client import AIServiceError, LLMGateway, cosine_similarity
 from app.repositories import RepositoryRegistry, StorageStore, utc_now_iso
+from app.security import verify_ats_score
 from app.services.batch_service import ServiceError
 
 
@@ -117,6 +118,7 @@ class AIService:
         student_id: str,
         application_id: str | None = None,
         resume_id: str | None = None,
+        computed_stage: str = "admin_screening",
     ) -> dict[str, Any]:
         drive = self.drive_service.get_drive(college_id, drive_id)
         jd = drive.get("jd") or self.repos.jds.get(college_id, drive["jd_id"])
@@ -185,6 +187,25 @@ class AIService:
         if not resume and not app_doc_texts:
             raise ServiceError("Student has not uploaded a resume or required documents yet.", 400)
 
+        # Fast path: reuse verified precomputed ATS score from student application/upload
+        jd_ver = int(jd.get("current_version", 1))
+        existing_cached = self.repos.ai_assessments.find_one(
+            college_id, {"drive_id": drive_id, "student_id": student_id}
+        )
+        if (
+            existing_cached
+            and existing_cached.get("resume_sha256") == resume_sha
+            and int(existing_cached.get("jd_version", 1)) == jd_ver
+            and verify_ats_score(existing_cached, college_id=college_id)
+        ):
+            if application_id:
+                app_row = self.repos.applications.get(college_id, application_id)
+                if app_row and app_row.get("status") == "applied":
+                    self.repos.applications.update_by_id(
+                        college_id, app_row["id"], {"status": "under_screening"}
+                    )
+            return existing_cached
+
         exec_row = self._start_execution(
             college_id,
             workflow_name="ats_matching_graph",
@@ -209,6 +230,7 @@ class AIService:
                     "drive": drive,
                     "student": student,
                     "execution_id": exec_row["id"],
+                    "computed_stage": computed_stage,
                 }
             )
             return result.get("saved_assessment", {})
@@ -251,6 +273,19 @@ class AIService:
         if not apps:
             raise ServiceError("No applicants found for this drive yet.", 400)
 
+        active_apps = [a for a in apps if a.get("status") != "withdrawn"]
+        existing_assessments = {
+            a["student_id"]: a
+            for a in self.repos.ai_assessments.list(
+                college_id, {"drive_id": drive_id}, order_by=None
+            )
+        }
+        all_precomputed = bool(active_apps) and all(
+            a["student_id"] in existing_assessments
+            and verify_ats_score(existing_assessments[a["student_id"]], college_id=college_id)
+            for a in active_apps
+        )
+
         def _process_all() -> dict[str, Any]:
             prefetch = getattr(self.repos.db, "prefetch", None)
             if callable(prefetch):
@@ -263,25 +298,29 @@ class AIService:
                     ]
                 )
             succeeded = 0
+            already_scored = 0
             failed: list[dict[str, str]] = []
-            for app in apps:
-                if app.get("status") == "withdrawn":
-                    continue
+            for app in active_apps:
+                sid = app["student_id"]
+                pre = existing_assessments.get(sid)
                 try:
-                    self.run_ats_for_candidate(
+                    out = self.run_ats_for_candidate(
                         college_id,
                         drive_id=drive_id,
-                        student_id=app["student_id"],
+                        student_id=sid,
                         application_id=app["id"],
                         resume_id=app.get("resume_id"),
                     )
                     succeeded += 1
+                    if pre and out and out.get("id") == pre.get("id") and pre.get("updated_at") == out.get("updated_at"):
+                        already_scored += 1
                 except Exception as exc:
                     # Partial failure isolation: continue processing other applicants
-                    failed.append({"student_id": app["student_id"], "error": str(exc)})
+                    failed.append({"student_id": sid, "error": str(exc)})
             return {
                 "drive_id": drive_id,
-                "total_applicants": len(apps),
+                "total_applicants": len(active_apps),
+                "already_scored": already_scored,
                 "succeeded": succeeded,
                 "failed_count": len(failed),
                 "failures": failed,
@@ -290,10 +329,10 @@ class AIService:
         return self.job_service.submit(
             college_id,
             job_type="bulk_ats_screening",
-            payload={"drive_id": drive_id, "applicant_count": len(apps)},
+            payload={"drive_id": drive_id, "applicant_count": len(active_apps)},
             handler=_process_all,
             created_by=admin_id,
-            run_sync=run_sync,
+            run_sync=run_sync or all_precomputed,
         )
 
     def run_career_recommendations(
@@ -430,9 +469,7 @@ class AIService:
         branch: str | None = None,
         top_k: int = 10,
     ) -> list[dict[str, Any]]:
-        """Semantic search over chunked student resumes using LangChain + FAISS."""
-        if not self.faiss_manager:
-            raise ServiceError("FAISS vector store is not configured.", 500)
+        """Semantic search reusing student-side persistent embeddings in DB (low-RAM safe for Render)."""
         effective_query = query_text.strip()
         if jd_id:
             jd = self.repos.jds.get(college_id, jd_id)
@@ -446,16 +483,99 @@ class AIService:
         if not effective_query:
             raise ServiceError("Provide a search query or select a JD.")
 
+        upper_branch = branch.strip().upper() if branch else ""
+
+        # Primary: reuse embeddings already computed when students uploaded/applied
+        stored_embs = self.repos.embeddings.list(
+            college_id, {"entity_type": "resume"}, order_by=None
+        )
+        if stored_embs:
+            try:
+                q_vec = self.gateway.embed_text(effective_query)
+            except AIServiceError as exc:
+                raise ServiceError(str(exc), 502) from exc
+
+            if q_vec:
+                prefetch = getattr(self.repos.db, "prefetch", None)
+                if callable(prefetch):
+                    prefetch(
+                        [
+                            ("students", {"college_id": college_id}),
+                            ("resumes", {"college_id": college_id}),
+                            ("application_documents", {"college_id": college_id}),
+                        ]
+                    )
+                students = {
+                    s["id"]: s for s in self.repos.students.list(college_id, order_by=None)
+                }
+                resumes = {
+                    r["id"]: r for r in self.repos.resumes.list(college_id, order_by=None)
+                }
+                app_docs = {
+                    d["id"]: d for d in self.repos.app_documents.list(college_id, order_by=None)
+                }
+
+                by_student: dict[str, dict[str, Any]] = {}
+                for emb_row in stored_embs:
+                    vec = emb_row.get("embedding")
+                    if not isinstance(vec, list) or not vec:
+                        continue
+                    eid = str(emb_row.get("entity_id") or "")
+                    doc_obj = resumes.get(eid) or app_docs.get(eid)
+                    if not doc_obj:
+                        continue
+                    sid = doc_obj.get("student_id")
+                    st = students.get(sid)
+                    if not st or st.get("status") != "active":
+                        continue
+                    if batch_id and st.get("batch_id") != batch_id:
+                        continue
+                    if upper_branch and str(st.get("branch", "")).upper() != upper_branch:
+                        continue
+
+                    sim = cosine_similarity(q_vec, [float(x) for x in vec])
+                    text_snippet = (doc_obj.get("extracted_text") or "")[:280]
+                    prev = by_student.get(sid)
+                    if not prev or sim > prev["score"]:
+                        by_student[sid] = {
+                            "entity_id": eid,
+                            "entity_type": "resume",
+                            "score": sim,
+                            "matched_chunks": [
+                                {"chunk_index": 0, "score": sim, "snippet": text_snippet}
+                            ]
+                            if text_snippet
+                            else [],
+                            "metadata": {
+                                "student_id": sid,
+                                "batch_id": st.get("batch_id", ""),
+                                "branch": st.get("branch", ""),
+                                "usn": st.get("usn", ""),
+                                "full_name": st.get("full_name", ""),
+                            },
+                        }
+                if by_student:
+                    ranked = sorted(
+                        by_student.values(), key=lambda x: x["score"], reverse=True
+                    )
+                    return ranked[:top_k]
+
+        if not self.faiss_manager:
+            raise ServiceError("FAISS vector store is not configured.", 500)
+
         meta_filter: dict[str, Any] = {}
         if batch_id:
             meta_filter["batch_id"] = batch_id
-        if branch:
-            meta_filter["branch"] = branch.strip().upper()
+        if upper_branch:
+            meta_filter["branch"] = upper_branch
 
-        return self.faiss_manager.semantic_search(
-            college_id=college_id,
-            entity_type="resume",
-            query=effective_query,
-            k=top_k,
-            metadata_filter=meta_filter,
-        )
+        try:
+            return self.faiss_manager.semantic_search(
+                college_id=college_id,
+                entity_type="resume",
+                query=effective_query,
+                k=top_k,
+                metadata_filter=meta_filter,
+            )
+        except Exception as exc:
+            raise ServiceError(f"Semantic search failed: {exc}", 502) from exc
