@@ -1079,15 +1079,47 @@ def list_audit_logs():
 @admin_bp.get("/ai/executions")
 @require_admin
 def list_ai_executions():
-    execs = _repos().ai_executions.list(_cid(), order_by="created_at", desc=True, limit=100)
-    return jsonify({"executions": execs})
+    from datetime import datetime, timezone
+
+    cid = _cid()
+    execs = _repos().ai_executions.list(cid, order_by="created_at", desc=True, limit=100)
+    now = datetime.now(timezone.utc)
+    active_futures = _svcs()["jobs"].futures
+    has_active_worker = any(not f.done() for f in active_futures.values())
+    cleaned_execs = []
+    for ex in execs:
+        if ex.get("status") == "running" and not has_active_worker:
+            try:
+                started = datetime.fromisoformat(
+                    str(ex.get("started_at") or ex.get("created_at") or "").replace("Z", "+00:00")
+                )
+                if started.tzinfo is None:
+                    started = started.replace(tzinfo=timezone.utc)
+                stale = (now - started).total_seconds() > 60
+            except Exception:
+                stale = True
+            if stale and not has_active_worker:
+                _repos().ai_executions.delete_by_id(cid, ex["id"])
+                continue
+        cleaned_execs.append(ex)
+    return jsonify({"executions": cleaned_execs})
 
 
 @admin_bp.get("/jobs")
 @require_admin
 def list_jobs():
-    jobs = _repos().jobs.list(_cid(), order_by="created_at", desc=True, limit=50)
-    return jsonify({"jobs": jobs})
+    cid = _cid()
+    jobs = _repos().jobs.list(cid, order_by="created_at", desc=True, limit=50)
+    active_futures = _svcs()["jobs"].futures
+    cleaned_jobs = []
+    for j in jobs:
+        if j.get("status") in {"queued", "running"}:
+            fut = active_futures.get(j["id"])
+            if not fut or fut.done():
+                _repos().jobs.delete_by_id(cid, j["id"])
+                continue
+        cleaned_jobs.append(j)
+    return jsonify({"jobs": cleaned_jobs})
 
 
 @admin_bp.get("/jobs/<job_id>")
