@@ -3,6 +3,7 @@
 window.PlaceMind = (() => {
   let csrfToken =
     document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+  const inflightGets = new Map();
 
   function setCsrf(token) {
     if (token) csrfToken = token;
@@ -13,6 +14,10 @@ window.PlaceMind = (() => {
     const method = (opts.method || "GET").toUpperCase();
     opts.headers = { ...(opts.headers || {}) };
     opts.credentials = "same-origin";
+
+    if (method === "GET" && !opts.noDedup && inflightGets.has(url)) {
+      return inflightGets.get(url);
+    }
 
     if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
       if (!csrfToken) {
@@ -28,22 +33,34 @@ window.PlaceMind = (() => {
       opts.body = JSON.stringify(opts.body);
     }
 
-    const resp = await fetch(url, opts);
-    const contentType = resp.headers.get("content-type") || "";
-    if (!contentType.includes("application/json")) {
-      if (!resp.ok) throw new Error(`Request failed (${resp.status})`);
-      return resp;
-    }
+    const execPromise = (async () => {
+      const resp = await fetch(url, opts);
+      const contentType = resp.headers.get("content-type") || "";
+      if (!contentType.includes("application/json")) {
+        if (!resp.ok) throw new Error(`Request failed (${resp.status})`);
+        return resp;
+      }
 
-    const data = await resp.json();
-    if (data && data.csrf_token) setCsrf(data.csrf_token);
-    if (!resp.ok) {
-      const err = new Error(data.error || `Request failed (${resp.status})`);
-      err.status = resp.status;
-      err.data = data;
-      throw err;
+      const data = await resp.json();
+      if (data && data.csrf_token) setCsrf(data.csrf_token);
+      if (!resp.ok) {
+        const err = new Error(data.error || `Request failed (${resp.status})`);
+        err.status = resp.status;
+        err.data = data;
+        throw err;
+      }
+      return data;
+    })();
+
+    if (method === "GET" && !opts.noDedup) {
+      inflightGets.set(url, execPromise);
+      try {
+        return await execPromise;
+      } finally {
+        inflightGets.delete(url);
+      }
     }
-    return data;
+    return execPromise;
   }
 
   function toast(message, type = "info") {

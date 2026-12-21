@@ -63,10 +63,16 @@
       state.filters.branch = e.target.value;
       renderSection();
     });
-    $("global-refresh-btn").addEventListener("click", async () => {
-      await loadGlobalFilters();
-      await renderSection();
-      PM.toast("Refreshed from database", "success");
+    $("global-refresh-btn").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try {
+        await Promise.all([loadGlobalFilters(), renderSection()]);
+        PM.toast("Refreshed from database", "success");
+      } finally {
+        btn.disabled = false;
+      }
     });
 
     document.querySelectorAll("#admin-nav .nav-item").forEach((btn) => {
@@ -159,7 +165,10 @@
     state.charts = {};
   }
 
+  let activeRenderSeq = 0;
+
   async function renderSection() {
+    const mySeq = ++activeRenderSeq;
     destroyCharts();
     $("admin-section-title").textContent = SECTION_TITLES[state.section] || "Admin";
     const container = $("admin-content");
@@ -184,9 +193,13 @@
         audit_logs: renderAuditLogs,
         settings: renderSettings,
       };
-      await (renderers[state.section] || renderDashboard)(container);
+      const fn = renderers[state.section] || renderDashboard;
+      if (mySeq !== activeRenderSeq) return;
+      await fn(container);
     } catch (err) {
-      container.innerHTML = `<div class="alert alert-error">${PM.escapeHtml(err.message)}</div>`;
+      if (mySeq === activeRenderSeq) {
+        container.innerHTML = `<div class="alert alert-error">${PM.escapeHtml(err.message)}</div>`;
+      }
     }
   }
 
@@ -1513,11 +1526,10 @@
 
   // ==================== 8. AI RESUME SCREENING ====================
   async function renderAIScreening(container) {
-    const [{ executions }, { jobs }, vStats] = await Promise.all([
-      PM.request("/api/admin/ai/executions"),
-      PM.request("/api/admin/jobs"),
-      PM.request("/api/admin/ai/vector-stats"),
-    ]);
+    const overview = await PM.request("/api/admin/ai/overview");
+    const executions = overview.executions || [];
+    const jobs = overview.jobs || [];
+    const vStats = overview.vector_stats || {};
     const cleanJobs = jobs.filter((j) => j.status !== "running" && j.status !== "queued");
     const cleanExecs = executions.filter((ex) => ex.status !== "running");
     container.innerHTML = `

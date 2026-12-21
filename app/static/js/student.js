@@ -21,9 +21,16 @@
     $("student-menu-toggle").addEventListener("click", () => {
       $("student-sidebar").classList.toggle("open");
     });
-    $("student-refresh-btn").addEventListener("click", async () => {
-      await renderSection(true);
-      PM.toast("Refreshed", "success");
+    $("student-refresh-btn").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try {
+        await renderSection(true);
+        PM.toast("Refreshed", "success");
+      } finally {
+        btn.disabled = false;
+      }
     });
 
     document.querySelectorAll("#student-nav .nav-item").forEach((btn) => {

@@ -532,6 +532,12 @@ def test_job_specific_resume_required_on_apply_and_used_for_ats_selection(
     assert len(search_resp.get_json()["results"]) == 1
     assert search_resp.get_json()["results"][0]["metadata"]["usn"] == "1BY25CS001"
 
+    # Combined AI overview endpoint returns vector_stats, jobs, and executions in 1 request
+    ov_resp = admin_client.get("/api/admin/ai/overview")
+    assert ov_resp.status_code == 200
+    ov = ov_resp.get_json()
+    assert "executions" in ov and "jobs" in ov and ov["vector_stats"]["resumes"]["indexed_documents"] >= 1
+
     # Tampered ATS score fails cryptographic verification
     assessment = repos.ai_assessments.find_one(cid, {"drive_id": drive_id})
     tampered = {**assessment, "ats_score": 99.99}

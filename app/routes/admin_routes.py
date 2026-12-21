@@ -728,10 +728,7 @@ def semantic_search_resumes():
     return jsonify({"results": results})
 
 
-@admin_bp.get("/ai/vector-stats")
-@require_admin
-def vector_store_stats():
-    cid = _cid()
+def _compute_vector_stats(cid: str) -> dict[str, Any]:
     faiss_mgr = current_app.extensions.get("faiss")
     faiss_res = (
         faiss_mgr.stats(cid, "resume")
@@ -743,22 +740,27 @@ def vector_store_stats():
         if faiss_mgr
         else {"indexed_documents": 0, "total_vectors": 0}
     )
-    db_res_count = _repos().embeddings.count(cid, {"entity_type": "resume"})
-    db_jd_count = _repos().embeddings.count(cid, {"entity_type": "job_description"})
-    return jsonify(
-        {
-            "resumes": {
-                "indexed_documents": max(faiss_res["indexed_documents"], db_res_count),
-                "total_vectors": max(faiss_res["total_vectors"], db_res_count),
-                "db_embeddings": db_res_count,
-            },
-            "job_descriptions": {
-                "indexed_documents": max(faiss_jds["indexed_documents"], db_jd_count),
-                "total_vectors": max(faiss_jds["total_vectors"], db_jd_count),
-                "db_embeddings": db_jd_count,
-            },
-        }
-    )
+    embs = _repos().embeddings.list(cid, order_by=None)
+    db_res_count = sum(1 for e in embs if e.get("entity_type") == "resume")
+    db_jd_count = sum(1 for e in embs if e.get("entity_type") == "job_description")
+    return {
+        "resumes": {
+            "indexed_documents": max(faiss_res["indexed_documents"], db_res_count),
+            "total_vectors": max(faiss_res["total_vectors"], db_res_count),
+            "db_embeddings": db_res_count,
+        },
+        "job_descriptions": {
+            "indexed_documents": max(faiss_jds["indexed_documents"], db_jd_count),
+            "total_vectors": max(faiss_jds["total_vectors"], db_jd_count),
+            "db_embeddings": db_jd_count,
+        },
+    }
+
+
+@admin_bp.get("/ai/vector-stats")
+@require_admin
+def vector_store_stats():
+    return jsonify(_compute_vector_stats(_cid()))
 
 
 @admin_bp.get("/drives/<drive_id>/shortlist")
@@ -1076,17 +1078,14 @@ def list_audit_logs():
     return jsonify({"audit_logs": logs})
 
 
-@admin_bp.get("/ai/executions")
-@require_admin
-def list_ai_executions():
+def _clean_executions_for_college(cid: str) -> list[dict[str, Any]]:
     from datetime import datetime, timezone
 
-    cid = _cid()
     execs = _repos().ai_executions.list(cid, order_by="created_at", desc=True, limit=100)
     now = datetime.now(timezone.utc)
     active_futures = _svcs()["jobs"].futures
     has_active_worker = any(not f.done() for f in active_futures.values())
-    cleaned_execs = []
+    cleaned_execs: list[dict[str, Any]] = []
     for ex in execs:
         if ex.get("status") == "running" and not has_active_worker:
             try:
@@ -1102,16 +1101,13 @@ def list_ai_executions():
                 _repos().ai_executions.delete_by_id(cid, ex["id"])
                 continue
         cleaned_execs.append(ex)
-    return jsonify({"executions": cleaned_execs})
+    return cleaned_execs
 
 
-@admin_bp.get("/jobs")
-@require_admin
-def list_jobs():
-    cid = _cid()
+def _clean_jobs_for_college(cid: str) -> list[dict[str, Any]]:
     jobs = _repos().jobs.list(cid, order_by="created_at", desc=True, limit=50)
     active_futures = _svcs()["jobs"].futures
-    cleaned_jobs = []
+    cleaned_jobs: list[dict[str, Any]] = []
     for j in jobs:
         if j.get("status") in {"queued", "running"}:
             fut = active_futures.get(j["id"])
@@ -1119,7 +1115,41 @@ def list_jobs():
                 _repos().jobs.delete_by_id(cid, j["id"])
                 continue
         cleaned_jobs.append(j)
-    return jsonify({"jobs": cleaned_jobs})
+    return cleaned_jobs
+
+
+@admin_bp.get("/ai/overview")
+@require_admin
+def ai_overview():
+    cid = _cid()
+    prefetch = getattr(_repos().db, "prefetch", None)
+    if callable(prefetch):
+        prefetch(
+            [
+                ("ai_workflow_executions", {"college_id": cid}),
+                ("background_jobs", {"college_id": cid}),
+                ("document_embeddings", {"college_id": cid}),
+            ]
+        )
+    return jsonify(
+        {
+            "executions": _clean_executions_for_college(cid),
+            "jobs": _clean_jobs_for_college(cid),
+            "vector_stats": _compute_vector_stats(cid),
+        }
+    )
+
+
+@admin_bp.get("/ai/executions")
+@require_admin
+def list_ai_executions():
+    return jsonify({"executions": _clean_executions_for_college(_cid())})
+
+
+@admin_bp.get("/jobs")
+@require_admin
+def list_jobs():
+    return jsonify({"jobs": _clean_jobs_for_college(_cid())})
 
 
 @admin_bp.get("/jobs/<job_id>")
