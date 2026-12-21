@@ -379,3 +379,124 @@ def test_branch_targeting_use_for_ats_document_selection_and_branches_config(
     assert report["selected_count"] == 1
     assert report["relevant_count"] == 1
     assert report["irrelevant_count"] == 0
+
+
+def test_job_specific_resume_required_on_apply_and_used_for_ats_selection(
+    app_instance, admin_client
+):
+    batch_id = admin_client.post(
+        "/api/admin/batches",
+        json={
+            "name": "2028-2029",
+            "academic_year": "2028-2029",
+            "graduation_year": 2029,
+            "start_year": 2025,
+            "end_year": 2029,
+        },
+    ).get_json()["batch"]["id"]
+
+    company_id = admin_client.post(
+        "/api/admin/companies",
+        json={"name": "JobResumeTech", "industry": "Software"},
+    ).get_json()["company"]["id"]
+
+    admin_client.post(
+        "/api/admin/students",
+        json={
+            "batch_id": batch_id,
+            "id_card_number": "ID-1BY25CS001",
+            "usn": "1BY25CS001",
+            "full_name": "Riya Sharma",
+            "email": "riya@bmsit.ac.in",
+            "dob": "2006-03-20",
+            "branch": "CSE",
+            "cgpa": 9.1,
+            "active_backlogs": 0,
+        },
+    )
+
+    st_client = CsrfClient(app_instance.test_client())
+    assert (
+        st_client.post(
+            "/api/auth/student/login",
+            json={
+                "email": "riya@bmsit.ac.in",
+                "dob": "2006-03-20",
+                "id_card_number": "ID-1BY25CS001",
+            },
+        ).status_code
+        == 200
+    )
+
+    # Standard JD with NO custom required_documents listed
+    jd_resp = admin_client.post(
+        "/api/admin/jds",
+        json={
+            "company_id": company_id,
+            "title": "Backend Engineer",
+            "role_name": "Backend Engineer",
+            "description_text": "Python, Flask, SQL microservices.",
+            "required_skills": ["Python", "Flask", "SQL"],
+            "min_cgpa": 7.0,
+            "max_active_backlogs": 0,
+            "eligible_branches": ["CSE"],
+            "eligible_batch_ids": [batch_id],
+            "target_candidates_count": 1,
+            "min_ats_relevance_score": 50.0,
+            "status": "published",
+            "sync_drive": True,
+        },
+    )
+    assert jd_resp.status_code == 201
+    drive_id = st_client.get("/api/student/dashboard").get_json()["eligible_drives"][0]["id"]
+
+    # 1. Applying without uploading a resume (nor having a profile resume) -> rejected (400)
+    empty_apply = st_client.post(f"/api/student/drives/{drive_id}/apply", json={})
+    assert empty_apply.status_code == 400
+    assert "resume" in empty_apply.get_json()["error"].lower()
+
+    # 2. Student uploads an unrelated non-technical profile resume first
+    assert (
+        st_client.post(
+            "/api/student/resumes",
+            data={"file": (io.BytesIO(make_pdf_bytes("Music club volunteer")), "general.pdf")},
+            content_type="multipart/form-data",
+        ).status_code
+        == 201
+    )
+
+    # 3. Student applies to the job WITH a job-specific tailored Resume (Python/Flask/SQL/Project/Intern)
+    apply_resp = st_client.post(
+        f"/api/student/drives/{drive_id}/apply",
+        data={
+            "doc_Resume": (
+                io.BytesIO(
+                    make_pdf_bytes(
+                        "Riya Sharma Python Flask SQL Developer Project: OrderAPI Intern: Backend Intern"
+                    )
+                ),
+                "riya_backend_resume.pdf",
+            )
+        },
+        content_type="multipart/form-data",
+    )
+    assert apply_resp.status_code == 201
+    submitted = apply_resp.get_json()["application"]["submitted_documents"]
+    assert len(submitted) == 1
+    assert submitted[0]["field_name"] == "Resume"
+
+    # 4. Run bulk ATS screening & deadline selection -> MUST score using the job-specific resume
+    bulk = admin_client.post(
+        f"/api/admin/drives/{drive_id}/ai-screen", json={"sync": True}
+    )
+    assert bulk.status_code == 200
+    assert bulk.get_json()["job"]["result"]["succeeded"] == 1
+
+    proc = admin_client.post(
+        f"/api/admin/drives/{drive_id}/process-deadline", json={"force": True}
+    )
+    assert proc.status_code == 200
+    report = proc.get_json()["report"]
+    assert report["selected_count"] == 1
+    assert report["relevant_count"] == 1
+    assert report["irrelevant_count"] == 0

@@ -71,6 +71,18 @@ class DriveService:
     def _enrich_drives(
         self, college_id: str, drives: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
+        prefetch = getattr(self.repos.db, "prefetch", None)
+        if callable(prefetch):
+            prefetch(
+                [
+                    ("companies", {"college_id": college_id}),
+                    ("job_descriptions", {"college_id": college_id}),
+                    ("batches", {"college_id": college_id}),
+                    ("drive_batches", {"college_id": college_id}),
+                    ("drive_branches", {"college_id": college_id}),
+                    ("applications", {"college_id": college_id}),
+                ]
+            )
         companies = {
             c["id"]: c for c in self.repos.companies.list(college_id, order_by=None)
         }

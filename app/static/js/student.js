@@ -271,18 +271,7 @@
           applyBtn.className = "btn btn-primary btn-sm";
           applyBtn.textContent = "Apply";
           applyBtn.style.marginLeft = "6px";
-          applyBtn.addEventListener("click", async () => {
-            const reqDocs = d.required_documents || [];
-            if (reqDocs.length > 0) {
-              openApplyDocumentsModal(d);
-            } else {
-              try {
-                await PM.request(`/api/student/drives/${d.id}/apply`, { method: "POST", body: {} });
-                PM.toast("Application submitted!", "success");
-                await renderSection(true);
-              } catch (err) { PM.toast(err.message, "error"); }
-            }
-          });
+          applyBtn.addEventListener("click", () => openApplyDocumentsModal(d));
           tr.lastElementChild.append(applyBtn);
         }
         tbody.appendChild(tr);
@@ -299,17 +288,28 @@
   }
 
   function openApplyDocumentsModal(drive) {
-    const reqDocs = drive.required_documents || [];
+    const reqDocs = [...(drive.required_documents || [])];
+    const hasResumeOrAts = reqDocs.some(
+      (r) => String(r.field_name || "").toLowerCase().includes("resume") || r.use_for_ats
+    );
+    if (!hasResumeOrAts) {
+      reqDocs.unshift({
+        field_name: "Resume",
+        file_type: "pdf",
+        required: true,
+        use_for_ats: true,
+      });
+    }
     const form = document.createElement("form");
     form.innerHTML = `
       <div id="apply-doc-err" class="alert alert-error hidden"></div>
       <p style="margin-top:0;font-size:0.88rem;color:var(--slate-600);">
-        Submit the required documents before <strong>${PM.escapeHtml(drive.application_deadline || "deadline")}</strong>.
+        Upload your resume and required documents for <strong>${PM.escapeHtml(drive.drive_name)}</strong> before <strong>${PM.escapeHtml(drive.application_deadline || "deadline")}</strong>. Your uploaded resume for this job will be used for ATS screening &amp; candidate selection.
       </p>
       ${reqDocs.map((req, idx) => `
         <div class="form-group">
-          <label>${PM.escapeHtml(req.field_name)} (${PM.escapeHtml(req.file_type.toUpperCase())}) ${req.use_for_ats ? '<span class="badge badge-blue">Used for ATS</span>' : ""} ${req.required ? '<span class="req">*</span>' : ""}</label>
-          <input type="file" data-doc-idx="${idx}" data-field-name="${PM.escapeHtml(req.field_name)}" accept="${acceptForType(req.file_type)}" ${req.required ? "required" : ""}>
+          <label>${PM.escapeHtml(req.field_name)} (${PM.escapeHtml(req.file_type.toUpperCase())}${req.field_name === "Resume" && !hasResumeOrAts ? " / DOCX" : ""}) ${req.use_for_ats ? '<span class="badge badge-blue">Used for ATS</span>' : ""} ${req.required ? '<span class="req">*</span>' : ""}</label>
+          <input type="file" data-doc-idx="${idx}" data-field-name="${PM.escapeHtml(req.field_name)}" accept="${req.field_name === "Resume" && !hasResumeOrAts ? ".pdf,.docx" : acceptForType(req.file_type)}" ${req.required ? "required" : ""}>
         </div>
       `).join("")}
     `;

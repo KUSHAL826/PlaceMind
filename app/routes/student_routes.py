@@ -37,7 +37,17 @@ def _handle_service_error(exc: ServiceError):
 def student_dashboard():
     cid = _cid()
     sid = _sid()
-    _svcs()["deadlines"].process_due_drives(cid)
+    _svcs()["deadlines"].process_due_drives(cid, min_interval_seconds=15.0)
+    prefetch = getattr(_repos().db, "prefetch", None)
+    if callable(prefetch):
+        prefetch(
+            [
+                ("resumes", {"college_id": cid, "student_id": sid}),
+                ("applications", {"college_id": cid, "student_id": sid}),
+                ("student_placements", {"college_id": cid, "student_id": sid}),
+                ("notifications", {"college_id": cid, "recipient_type": "student", "recipient_id": sid}),
+            ]
+        )
     student = _svcs()["students"].get_student(cid, sid)
     eligible_drives = _svcs()["drives"].list_eligible_drives_for_student(cid, student)
     resumes = _svcs()["resumes"].list_student_resumes(cid, sid)
@@ -343,7 +353,7 @@ def list_offers():
 @student_bp.get("/notifications")
 @require_student
 def list_notifications():
-    _svcs()["deadlines"].process_due_drives(_cid())
+    _svcs()["deadlines"].process_due_drives(_cid(), min_interval_seconds=15.0)
     notifs = _repos().notifications.list(
         _cid(),
         {"recipient_type": "student", "recipient_id": _sid()},

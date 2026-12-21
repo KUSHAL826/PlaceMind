@@ -66,8 +66,10 @@ class ApplicationService:
         )
         files_map = uploaded_files or {}
         validated_uploads: list[tuple[dict[str, Any], Any, str]] = []
+        handled_keys: set[str] = set()
         for req in req_docs:
             fname_key = req["field_name"]
+            handled_keys.add(fname_key)
             provided = files_map.get(fname_key)
             if not provided:
                 if req.get("required", True):
@@ -95,6 +97,33 @@ class ApplicationService:
                 extracted_text = validated.content.decode("utf-8-sig", errors="ignore")[:10000]
             validated_uploads.append((req, validated, extracted_text))
 
+        # Support direct job-specific resume upload even if the JD had no custom required_documents
+        for extra_key in ("Resume", "job_resume", "resume_file"):
+            if extra_key in handled_keys or extra_key not in files_map:
+                continue
+            filename, content, declared_mime = files_map[extra_key]
+            ftype = "word" if filename.lower().endswith((".doc", ".docx")) else "pdf"
+            try:
+                validated = validate_typed_student_document(
+                    filename, content, ftype, declared_mime
+                )
+                ext = extract_resume_text(validated.content, validated.mime_type)
+            except (FileValidationError, ExtractionError) as exc:
+                raise ServiceError(f"Resume: {exc}", 400) from exc
+            validated_uploads.append(
+                (
+                    {
+                        "field_name": "Resume",
+                        "file_type": ftype,
+                        "required": True,
+                        "use_for_ats": True,
+                    },
+                    validated,
+                    ext.text,
+                )
+            )
+            break
+
         selected_resume_id = resume_id
         if selected_resume_id:
             res = self.repos.resumes.get(college_id, selected_resume_id)
@@ -108,6 +137,12 @@ class ApplicationService:
                 resumes[0] if resumes else None
             )
             selected_resume_id = primary["id"] if primary else None
+
+        if not validated_uploads and not selected_resume_id:
+            raise ServiceError(
+                "Please upload your resume (PDF or DOCX) for this job application.",
+                400,
+            )
 
         try:
             app_row = self.repos.applications.create(

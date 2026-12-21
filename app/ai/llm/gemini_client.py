@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 import time
 from typing import Any, Protocol, Type, TypeVar
 
@@ -50,27 +51,37 @@ class GeminiLangChainGateway:
         self.max_retries = max_retries
         self._llm = None
         self._embeddings = None
+        self._client_lock = threading.Lock()
 
     def _ensure_client(self) -> None:
         if not self.api_key:
             raise AIServiceError(
                 "GEMINI_API_KEY is not configured. Set GEMINI_API_KEY in .env to run AI workflows."
             )
-        if self._llm is None:
-            from langchain_google_genai import (
-                ChatGoogleGenerativeAI,
-                GoogleGenerativeAIEmbeddings,
-            )
+        with self._client_lock:
+            if self._llm is None:
+                from langchain_google_genai import (
+                    ChatGoogleGenerativeAI,
+                    GoogleGenerativeAIEmbeddings,
+                )
 
-            self._llm = ChatGoogleGenerativeAI(
-                model=self.model_name,
-                google_api_key=self.api_key,
-                temperature=0.1,
-            )
-            self._embeddings = GoogleGenerativeAIEmbeddings(
-                model=self.embedding_model_name,
-                google_api_key=self.api_key,
-            )
+                try:
+                    self._llm = ChatGoogleGenerativeAI(
+                        model=self.model_name,
+                        google_api_key=self.api_key,
+                        temperature=0.1,
+                        timeout=30,
+                    )
+                except TypeError:
+                    self._llm = ChatGoogleGenerativeAI(
+                        model=self.model_name,
+                        google_api_key=self.api_key,
+                        temperature=0.1,
+                    )
+                self._embeddings = GoogleGenerativeAIEmbeddings(
+                    model=self.embedding_model_name,
+                    google_api_key=self.api_key,
+                )
 
     def invoke_structured(
         self, prompt: Any, variables: dict[str, Any], schema: Type[T]

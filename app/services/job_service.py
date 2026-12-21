@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import logging
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable
@@ -14,7 +15,7 @@ logger = logging.getLogger("placemind.jobs")
 class BackgroundJobService:
     """Runs async jobs in a managed worker pool with DB status tracking."""
 
-    def __init__(self, repos: RepositoryRegistry, max_workers: int = 4) -> None:
+    def __init__(self, repos: RepositoryRegistry, max_workers: int = 2) -> None:
         self.repos = repos
         self.executor = ThreadPoolExecutor(
             max_workers=max_workers, thread_name_prefix="placemind-worker"
@@ -87,11 +88,18 @@ class BackgroundJobService:
                 job_id,
                 {"status": "failed", "error_message": last_err},
             )
+            gc.collect()
             return {"error": last_err}
 
+        def _wrapped_runner() -> dict[str, Any]:
+            try:
+                return _runner()
+            finally:
+                gc.collect()
+
         if run_sync:
-            _runner()
+            _wrapped_runner()
             return self.repos.jobs.get(college_id, job_id) or job
 
-        self.futures[job_id] = self.executor.submit(_runner)
+        self.futures[job_id] = self.executor.submit(_wrapped_runner)
         return job

@@ -62,7 +62,7 @@ def _handle_service_error(exc: ServiceError):
 @require_admin
 def dashboard():
     cid = _cid()
-    _svcs()["deadlines"].process_due_drives(cid)
+    _svcs()["deadlines"].process_due_drives(cid, min_interval_seconds=15.0)
     batch_id = request.args.get("batch_id") or None
     branch = request.args.get("branch") or None
     overview = _svcs()["analytics"].compute_overview(
@@ -86,6 +86,16 @@ def dashboard():
 def global_filters():
     cid = _cid()
     repos = _repos()
+    prefetch = getattr(repos.db, "prefetch", None)
+    if callable(prefetch):
+        prefetch(
+            [
+                ("batches", {"college_id": cid}),
+                ("students", {"college_id": cid}),
+                ("companies", {"college_id": cid}),
+                ("placement_drives", {"college_id": cid}),
+            ]
+        )
     batches = repos.batches.list(cid, order_by="graduation_year", desc=True)
     students = repos.students.list(cid, order_by=None)
     branches = sorted(
@@ -481,6 +491,7 @@ def update_jd(jd_id: str):
     jd = _svcs()["jds"].update_jd(
         _cid(), jd_id, data, changed_by=_uid(), change_summary=summary
     )
+    _svcs()["deadlines"].invalidate(_cid())
     _audit(
         "update_jd",
         "job_description",
@@ -557,7 +568,7 @@ def sync_drive_from_jd(jd_id: str):
 @admin_bp.get("/drives")
 @require_admin
 def list_drives():
-    _svcs()["deadlines"].process_due_drives(_cid())
+    _svcs()["deadlines"].process_due_drives(_cid(), min_interval_seconds=15.0)
     return jsonify(
         {
             "drives": _svcs()["drives"].list_drives(
@@ -578,6 +589,7 @@ def list_drives():
 def create_drive():
     data = request.get_json(silent=True) or {}
     drive = _svcs()["drives"].create_drive(_cid(), data, created_by=_uid())
+    _svcs()["deadlines"].invalidate(_cid())
     _audit("create_drive", "placement_drive", drive["id"], {"drive_name": drive["drive_name"]})
     return jsonify({"drive": drive}), 201
 
@@ -593,6 +605,7 @@ def get_drive(drive_id: str):
 def update_drive(drive_id: str):
     data = request.get_json(silent=True) or {}
     drive = _svcs()["drives"].update_drive(_cid(), drive_id, data)
+    _svcs()["deadlines"].invalidate(_cid())
     _audit("update_drive", "placement_drive", drive_id, {"drive_name": drive["drive_name"]})
     return jsonify({"drive": drive})
 
@@ -604,6 +617,7 @@ def set_drive_status(drive_id: str):
     drive = _svcs()["drives"].update_drive(
         _cid(), drive_id, {"status": str(data.get("status") or "")}
     )
+    _svcs()["deadlines"].invalidate(_cid())
     _audit("drive_status_changed", "placement_drive", drive_id, {"status": drive["status"]})
     return jsonify({"drive": drive})
 

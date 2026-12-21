@@ -35,6 +35,17 @@ class AnalyticsService:
         company_id: str | None = None,
         drive_id: str | None = None,
     ) -> dict[str, Any]:
+        prefetch = getattr(self.repos.db, "prefetch", None)
+        if callable(prefetch):
+            prefetch(
+                [
+                    ("batches", {"college_id": college_id}),
+                    ("companies", {"college_id": college_id}),
+                    ("students", {"college_id": college_id, "status": "active"}),
+                    ("applications", {"college_id": college_id}),
+                    ("student_placements", {"college_id": college_id}),
+                ]
+            )
         batches = {
             b["id"]: b for b in self.repos.batches.list(college_id, order_by=None)
         }

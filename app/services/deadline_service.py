@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import threading
+import time
 from typing import Any
 
 from app.repositories import RepositoryRegistry, utc_now_iso
@@ -35,17 +37,33 @@ class DeadlineService:
         self.drive_service = drive_service
         self.ai_service = ai_service
         self.notification_service = notification_service
+        self._lock = threading.Lock()
+        self._in_flight_drives: set[str] = set()
+        self._last_scan: dict[str, float] = {}
 
-    def process_due_drives(self, college_id: str | None = None) -> list[dict[str, Any]]:
+    def invalidate(self, college_id: str) -> None:
+        with self._lock:
+            self._last_scan.pop(college_id, None)
+
+    def process_due_drives(
+        self, college_id: str | None = None, *, min_interval_seconds: float = 0.0
+    ) -> list[dict[str, Any]]:
         """Find and process all drives whose application deadline has passed."""
         reports: list[dict[str, Any]] = []
         now = datetime.now(timezone.utc)
+        now_mono = time.monotonic()
         college_ids = (
             [college_id]
             if college_id
             else [c["id"] for c in self.repos.colleges.list_active()]
         )
         for cid in college_ids:
+            if min_interval_seconds > 0:
+                with self._lock:
+                    prev = self._last_scan.get(cid, 0.0)
+                    if (now_mono - prev) < min_interval_seconds:
+                        continue
+                    self._last_scan[cid] = now_mono
             drives = self.repos.drives.list(cid, order_by=None)
             for dr in drives:
                 if dr.get("status") not in {"published", "applications_closed"}:
@@ -56,12 +74,19 @@ class DeadlineService:
                     continue
                 dl_dt = _parse_deadline(dr.get("application_deadline"))
                 if dl_dt and now >= dl_dt:
+                    with self._lock:
+                        if dr["id"] in self._in_flight_drives:
+                            continue
+                        self._in_flight_drives.add(dr["id"])
                     try:
                         reports.append(
                             self.process_drive_deadline(cid, dr["id"], force=False)
                         )
                     except Exception:
                         continue
+                    finally:
+                        with self._lock:
+                            self._in_flight_drives.discard(dr["id"])
         return reports
 
     def process_drive_deadline(

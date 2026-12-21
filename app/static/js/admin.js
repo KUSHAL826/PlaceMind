@@ -1561,13 +1561,26 @@
         </div>
       </div>
     `;
-    $("ai-run-bulk").addEventListener("click", async () => {
+    $("ai-run-bulk").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
       const did = $("ai-drv-select").value;
       if (!did) { PM.toast("Select a placement drive first.", "error"); return; }
-      await PM.request(`/api/admin/drives/${did}/ai-screen`, { method: "POST", body: { sync: false } });
-      PM.toast("Bulk LangGraph ATS job queued", "success");
-      await renderAIScreening(container);
+      btn.disabled = true;
+      try {
+        await PM.request(`/api/admin/drives/${did}/ai-screen`, { method: "POST", body: { sync: false } });
+        PM.toast("Bulk LangGraph ATS screening queued in background", "success");
+        await renderAIScreening(container);
+      } catch (err) {
+        PM.toast(err.message || "Failed to queue bulk ATS screening", "error");
+      } finally {
+        btn.disabled = false;
+      }
     });
+    if (state.section === "ai_screening" && jobs.some((j) => j.status === "queued" || j.status === "running")) {
+      setTimeout(() => {
+        if (state.section === "ai_screening") renderAIScreening(container);
+      }, 3000);
+    }
     $("faiss-search-btn").addEventListener("click", async () => {
       const q = $("faiss-query").value.trim();
       if (!q) { PM.toast("Enter a semantic query.", "error"); return; }

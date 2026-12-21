@@ -166,31 +166,22 @@ class AIService:
         resume_sha = ""
         effective_resume_id = None
         ocr_required = False
-        if ats_fields and app_doc_texts:
-            # Admin explicitly selected specific uploaded document fields for ATS analysis
+        if app_doc_texts:
+            # Prefer documents/resume uploaded specifically for this job application
             resume_text = "\n\n".join(app_doc_texts)
             resume_sha = ":".join(d.get("sha256_hash", "") for d in target_app_docs)
             ocr_required = False
             if resume and any(
-                "resume" in f for f in ats_fields
+                "resume" in str(d.get("field_name") or "").lower()
+                for d in target_app_docs
             ):
-                effective_resume_id = resume["id"]
+                effective_resume_id = None
         else:
             if resume:
                 effective_resume_id = resume["id"]
                 resume_text = resume.get("extracted_text", "")
                 resume_sha = resume.get("sha256_hash", "")
                 ocr_required = bool(resume.get("ocr_required"))
-            if app_doc_texts:
-                combined_docs = "\n\n".join(app_doc_texts)
-                if not resume_text.strip():
-                    resume_text = combined_docs
-                    resume_sha = ":".join(
-                        d.get("sha256_hash", "") for d in target_app_docs
-                    )
-                    ocr_required = False
-                else:
-                    resume_text = f"{resume_text}\n\n{combined_docs}"
         if not resume and not app_doc_texts:
             raise ServiceError("Student has not uploaded a resume or required documents yet.", 400)
 
@@ -257,8 +248,20 @@ class AIService:
         apps = self.repos.applications.list(
             college_id, {"drive_id": drive_id}, order_by=None
         )
+        if not apps:
+            raise ServiceError("No applicants found for this drive yet.", 400)
 
         def _process_all() -> dict[str, Any]:
+            prefetch = getattr(self.repos.db, "prefetch", None)
+            if callable(prefetch):
+                prefetch(
+                    [
+                        ("students", {"college_id": college_id}),
+                        ("resumes", {"college_id": college_id}),
+                        ("application_documents", {"college_id": college_id, "drive_id": drive_id}),
+                        ("ai_assessments", {"college_id": college_id, "drive_id": drive_id}),
+                    ]
+                )
             succeeded = 0
             failed: list[dict[str, str]] = []
             for app in apps:

@@ -6,7 +6,9 @@ import json
 import re
 import sqlite3
 import threading
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -813,30 +815,19 @@ class SupabaseStore(DatabaseStore):
 
     backend_name = "supabase"
 
-    def __init__(self, url: str, service_role_key: str) -> None:
+    def __init__(
+        self, url: str, service_role_key: str, *, cache_ttl_seconds: float = 20.0
+    ) -> None:
         from supabase import create_client
 
         self.client = create_client(url, service_role_key)
+        self._cache_ttl = float(cache_ttl_seconds)
+        self._cache_lock = threading.RLock()
+        self._ttl_cache: dict[str, dict[Any, tuple[float, Any]]] = {}
 
-    @staticmethod
-    def _req_cache() -> dict[str, dict[Any, Any]] | None:
-        try:
-            from flask import g, has_request_context
-        except ImportError:
-            return None
-        if not has_request_context():
-            return None
-        cache = getattr(g, "_sb_req_cache", None)
-        if cache is None:
-            cache = {}
-            g._sb_req_cache = cache
-        return cache
-
-    @staticmethod
-    def _invalidate_req_cache(table: str) -> None:
-        cache = SupabaseStore._req_cache()
-        if cache is not None:
-            cache.pop(table, None)
+    def _invalidate_table_cache(self, table: str) -> None:
+        with self._cache_lock:
+            self._ttl_cache.pop(table, None)
 
     @staticmethod
     def _make_key(
@@ -874,6 +865,21 @@ class SupabaseStore(DatabaseStore):
                 query = query.eq(key, value)
         return query
 
+    def prefetch(self, calls: list[tuple[str, dict[str, Any] | None]]) -> None:
+        """Warm short-TTL cache for independent read tables concurrently."""
+        if not calls:
+            return
+        with ThreadPoolExecutor(max_workers=min(6, len(calls))) as pool:
+            futs = [
+                pool.submit(self.find_all, tbl, flt, order_by=None)
+                for tbl, flt in calls
+            ]
+            for f in futs:
+                try:
+                    f.result()
+                except Exception:
+                    pass
+
     def find_all(
         self,
         table: str,
@@ -884,12 +890,12 @@ class SupabaseStore(DatabaseStore):
         limit: int | None = None,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
-        cache = self._req_cache()
-        key = None
-        if cache is not None:
-            key = self._make_key("all", filters, order_by, desc, limit, offset)
-            if key in cache.get(table, {}):
-                return [dict(r) for r in cache[table][key]]
+        key = self._make_key("all", filters, order_by, desc, limit, offset)
+        now = time.monotonic()
+        with self._cache_lock:
+            entry = self._ttl_cache.get(table, {}).get(key)
+            if entry and (now - entry[0]) < self._cache_ttl:
+                return [dict(r) for r in entry[1]]
         try:
             query = self.client.table(table).select("*")
             query = self._apply_filters(query, filters)
@@ -899,26 +905,32 @@ class SupabaseStore(DatabaseStore):
                 query = query.range(offset, offset + limit - 1)
             resp = query.execute()
             rows = list(resp.data or [])
-            if cache is not None and key is not None:
-                cache.setdefault(table, {})[key] = [dict(r) for r in rows]
+            with self._cache_lock:
+                self._ttl_cache.setdefault(table, {})[key] = (
+                    time.monotonic(),
+                    [dict(r) for r in rows],
+                )
             return rows
         except Exception as exc:
             raise DatabaseError(f"Supabase read error on {table}: {exc}") from exc
 
     def count(self, table: str, filters: dict[str, Any] | None = None) -> int:
-        cache = self._req_cache()
-        key = None
-        if cache is not None:
-            key = self._make_key("count", filters)
-            if key in cache.get(table, {}):
-                return int(cache[table][key])
+        key = self._make_key("count", filters)
+        now = time.monotonic()
+        with self._cache_lock:
+            entry = self._ttl_cache.get(table, {}).get(key)
+            if entry and (now - entry[0]) < self._cache_ttl:
+                return int(entry[1])
         try:
             query = self.client.table(table).select("id", count="exact")
             query = self._apply_filters(query, filters)
             resp = query.limit(1).execute()
             cnt = int(resp.count or 0)
-            if cache is not None and key is not None:
-                cache.setdefault(table, {})[key] = cnt
+            with self._cache_lock:
+                self._ttl_cache.setdefault(table, {})[key] = (
+                    time.monotonic(),
+                    cnt,
+                )
             return cnt
         except Exception as exc:
             raise DatabaseError(f"Supabase count error on {table}: {exc}") from exc
@@ -928,7 +940,7 @@ class SupabaseStore(DatabaseStore):
         payload.setdefault("id", new_uuid())
         try:
             resp = self.client.table(table).insert(payload).execute()
-            self._invalidate_req_cache(table)
+            self._invalidate_table_cache(table)
             rows = resp.data or []
             if not rows:
                 raise DatabaseError(f"Supabase insert returned no rows for {table}")
@@ -948,7 +960,7 @@ class SupabaseStore(DatabaseStore):
             query = self.client.table(table).update(data)
             query = self._apply_filters(query, filters)
             resp = query.execute()
-            self._invalidate_req_cache(table)
+            self._invalidate_table_cache(table)
             return list(resp.data or [])
         except Exception as exc:
             msg = str(exc)
@@ -963,7 +975,7 @@ class SupabaseStore(DatabaseStore):
             query = self.client.table(table).delete()
             query = self._apply_filters(query, filters)
             resp = query.execute()
-            self._invalidate_req_cache(table)
+            self._invalidate_table_cache(table)
             return len(resp.data or [])
         except Exception as exc:
             msg = str(exc)
