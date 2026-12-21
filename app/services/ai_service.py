@@ -36,29 +36,6 @@ class AIService:
         self.job_service = job_service
         self.faiss_manager = faiss_manager
 
-    def _start_execution(
-        self,
-        college_id: str,
-        *,
-        workflow_name: str,
-        entity_type: str,
-        entity_id: str,
-        input_hash: str = "",
-    ) -> dict[str, Any]:
-        return self.repos.ai_executions.create(
-            college_id,
-            {
-                "workflow_name": workflow_name,
-                "entity_type": entity_type,
-                "entity_id": entity_id,
-                "input_hash": input_hash,
-                "status": "running",
-                "attempts": 1,
-                "model_name": self.gateway.model_name,
-                "started_at": utc_now_iso(),
-            },
-        )
-
     def run_resume_quality(
         self, college_id: str, student_id: str, resume_id: str
     ) -> dict[str, Any]:
@@ -76,16 +53,9 @@ class AIService:
             except Exception:
                 layout_notes = []
 
-        exec_row = self._start_execution(
-            college_id,
-            workflow_name="resume_quality_graph",
-            entity_type="resume",
-            entity_id=resume_id,
-            input_hash=resume.get("sha256_hash", ""),
-        )
-        graph = build_resume_quality_graph(self.repos, self.gateway)
+        pipeline = build_resume_quality_graph(self.repos, self.gateway)
         try:
-            result = graph.invoke(
+            result = pipeline.invoke(
                 {
                     "college_id": college_id,
                     "student_id": student_id,
@@ -94,20 +64,10 @@ class AIService:
                     "resume_text": resume.get("extracted_text", ""),
                     "ocr_required": bool(resume.get("ocr_required")),
                     "layout_notes": layout_notes,
-                    "execution_id": exec_row["id"],
                 }
             )
             return result.get("saved_analysis", {})
         except Exception as exc:
-            self.repos.ai_executions.update_by_id(
-                college_id,
-                exec_row["id"],
-                {
-                    "status": "failed",
-                    "error_message": str(exc),
-                    "completed_at": utc_now_iso(),
-                },
-            )
             raise ServiceError(f"AI resume quality analysis failed: {exc}", 502) from exc
 
     def run_ats_for_candidate(
@@ -206,16 +166,9 @@ class AIService:
                     )
             return existing_cached
 
-        exec_row = self._start_execution(
-            college_id,
-            workflow_name="ats_matching_graph",
-            entity_type="application",
-            entity_id=application_id or student_id,
-            input_hash=f"{resume_sha}:{jd.get('current_version', 1)}",
-        )
-        graph = build_ats_matching_graph(self.repos, self.gateway, self.drive_service)
+        pipeline = build_ats_matching_graph(self.repos, self.gateway, self.drive_service)
         try:
-            result = graph.invoke(
+            result = pipeline.invoke(
                 {
                     "college_id": college_id,
                     "drive_id": drive_id,
@@ -229,32 +182,13 @@ class AIService:
                     "jd": jd,
                     "drive": drive,
                     "student": student,
-                    "execution_id": exec_row["id"],
                     "computed_stage": computed_stage,
                 }
             )
             return result.get("saved_assessment", {})
         except AIServiceError as exc:
-            self.repos.ai_executions.update_by_id(
-                college_id,
-                exec_row["id"],
-                {
-                    "status": "failed",
-                    "error_message": str(exc),
-                    "completed_at": utc_now_iso(),
-                },
-            )
             raise ServiceError(str(exc), 502) from exc
         except Exception as exc:
-            self.repos.ai_executions.update_by_id(
-                college_id,
-                exec_row["id"],
-                {
-                    "status": "failed",
-                    "error_message": str(exc),
-                    "completed_at": utc_now_iso(),
-                },
-            )
             raise ServiceError(f"ATS screening failed: {exc}", 502) from exc
 
     def run_bulk_ats_screening(
@@ -349,35 +283,19 @@ class AIService:
         )
         resume_text = primary.get("extracted_text", "") if primary else ""
 
-        exec_row = self._start_execution(
-            college_id,
-            workflow_name="career_recommendation_graph",
-            entity_type="student",
-            entity_id=student_id,
-        )
-        graph = build_career_recommendation_graph(
+        pipeline = build_career_recommendation_graph(
             self.repos, self.gateway, self.drive_service
         )
         try:
-            res = graph.invoke(
+            res = pipeline.invoke(
                 {
                     "college_id": college_id,
                     "student": student,
                     "resume_text": resume_text,
-                    "execution_id": exec_row["id"],
                 }
             )
             return res.get("recommendations", [])
         except Exception as exc:
-            self.repos.ai_executions.update_by_id(
-                college_id,
-                exec_row["id"],
-                {
-                    "status": "failed",
-                    "error_message": str(exc),
-                    "completed_at": utc_now_iso(),
-                },
-            )
             raise ServiceError(f"Career recommendation workflow failed: {exc}", 502) from exc
 
     def run_interview_prep(
@@ -393,35 +311,19 @@ class AIService:
         )
         resume_text = primary.get("extracted_text", "") if primary else ""
 
-        exec_row = self._start_execution(
-            college_id,
-            workflow_name="interview_prep_graph",
-            entity_type="drive_student",
-            entity_id=drive_id,
-        )
-        graph = build_interview_prep_graph(self.repos, self.gateway)
+        pipeline = build_interview_prep_graph(self.repos, self.gateway)
         try:
-            res = graph.invoke(
+            res = pipeline.invoke(
                 {
                     "college_id": college_id,
                     "drive": drive,
                     "jd": jd,
                     "student_id": student_id,
                     "resume_text": resume_text,
-                    "execution_id": exec_row["id"],
                 }
             )
             return res.get("prep_plan", {})
         except Exception as exc:
-            self.repos.ai_executions.update_by_id(
-                college_id,
-                exec_row["id"],
-                {
-                    "status": "failed",
-                    "error_message": str(exc),
-                    "completed_at": utc_now_iso(),
-                },
-            )
             raise ServiceError(f"Interview preparation workflow failed: {exc}", 502) from exc
 
     def get_student_drive_feedback(

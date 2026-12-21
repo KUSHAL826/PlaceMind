@@ -33,13 +33,12 @@ def set_authenticated_session(
     email: str,
     full_name: str,
 ) -> None:
-    """Create an authenticated session with explicit expiration timestamp."""
-    csrf_token = session.get("_csrf_token") or secrets.token_urlsafe(32)
+    """Create an authenticated session with rotated CSRF token and explicit expiry."""
     session.clear()
     session.permanent = True
     lifetime_mins = int(current_app.config.get("SESSION_LIFETIME_MINUTES", 480))
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=lifetime_mins)
-    session["_csrf_token"] = csrf_token
+    session["_csrf_token"] = secrets.token_urlsafe(32)
     session["role"] = role
     session["user_id"] = user_id
     session["college_id"] = college_id

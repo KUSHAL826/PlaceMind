@@ -1,15 +1,13 @@
-"""LangGraph workflow: Resume Quality Analysis (independent of JD)."""
+"""Lightweight AI pipeline: Resume Quality Analysis (independent of JD)."""
 
 from __future__ import annotations
 
 from typing import Any, TypedDict
 
-from langgraph.graph import END, StateGraph
-
 from app.ai.llm.gemini_client import LLMGateway
 from app.ai.prompts.templates import RESUME_PARSE_PROMPT, RESUME_QUALITY_PROMPT
 from app.ai.schemas.models import ParsedResumeSections, ResumeQualityReport
-from app.repositories import RepositoryRegistry, utc_now_iso
+from app.repositories import RepositoryRegistry
 
 
 class ResumeQualityState(TypedDict, total=False):
@@ -42,15 +40,6 @@ def build_resume_quality_graph(
             college_id, {"resume_id": resume_id, "resume_sha256": sha}
         )
         if existing:
-            repos.ai_executions.update_by_id(
-                college_id,
-                state["execution_id"],
-                {
-                    "status": "skipped_cached",
-                    "completed_at": utc_now_iso(),
-                    "metadata": {"cached_analysis_id": existing["id"]},
-                },
-            )
             return {"skip_cached": True, "saved_analysis": existing}
 
         if state.get("ocr_required") or not (state.get("resume_text") or "").strip():
@@ -132,34 +121,22 @@ def build_resume_quality_graph(
                     "model": gateway.model_name,
                     "ocr_required": bool(state.get("ocr_required")),
                 },
-                "workflow_execution_id": state["execution_id"],
-            },
-        )
-        status = "partial_failure" if state.get("error") == "ocr_required" else "completed"
-        repos.ai_executions.update_by_id(
-            college_id,
-            state["execution_id"],
-            {
-                "status": status,
-                "completed_at": utc_now_iso(),
-                "error_message": state.get("error", ""),
+                "workflow_execution_id": None,
             },
         )
         return {"saved_analysis": saved}
 
-    graph = StateGraph(ResumeQualityState)
-    graph.add_node("check_cache_and_ocr", check_cache_and_ocr)
-    graph.add_node("parse_sections", parse_sections)
-    graph.add_node("analyze_quality", analyze_quality)
-    graph.add_node("save_results", save_results)
+    class _Pipeline:
+        def invoke(self, initial_state: ResumeQualityState) -> dict[str, Any]:
+            st: dict[str, Any] = dict(initial_state)
+            st.update(check_cache_and_ocr(st))
+            branch = route_after_check(st)
+            if branch == "done":
+                return st
+            if branch == "parse":
+                st.update(parse_sections(st))
+                st.update(analyze_quality(st))
+            st.update(save_results(st))
+            return st
 
-    graph.set_entry_point("check_cache_and_ocr")
-    graph.add_conditional_edges(
-        "check_cache_and_ocr",
-        route_after_check,
-        {"done": END, "save": "save_results", "parse": "parse_sections"},
-    )
-    graph.add_edge("parse_sections", "analyze_quality")
-    graph.add_edge("analyze_quality", "save_results")
-    graph.add_edge("save_results", END)
-    return graph.compile()
+    return _Pipeline()

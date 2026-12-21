@@ -1078,32 +1078,6 @@ def list_audit_logs():
     return jsonify({"audit_logs": logs})
 
 
-def _clean_executions_for_college(cid: str) -> list[dict[str, Any]]:
-    from datetime import datetime, timezone
-
-    execs = _repos().ai_executions.list(cid, order_by="created_at", desc=True, limit=100)
-    now = datetime.now(timezone.utc)
-    active_futures = _svcs()["jobs"].futures
-    has_active_worker = any(not f.done() for f in active_futures.values())
-    cleaned_execs: list[dict[str, Any]] = []
-    for ex in execs:
-        if ex.get("status") == "running" and not has_active_worker:
-            try:
-                started = datetime.fromisoformat(
-                    str(ex.get("started_at") or ex.get("created_at") or "").replace("Z", "+00:00")
-                )
-                if started.tzinfo is None:
-                    started = started.replace(tzinfo=timezone.utc)
-                stale = (now - started).total_seconds() > 60
-            except Exception:
-                stale = True
-            if stale and not has_active_worker:
-                _repos().ai_executions.delete_by_id(cid, ex["id"])
-                continue
-        cleaned_execs.append(ex)
-    return cleaned_execs
-
-
 def _clean_jobs_for_college(cid: str) -> list[dict[str, Any]]:
     jobs = _repos().jobs.list(cid, order_by="created_at", desc=True, limit=50)
     active_futures = _svcs()["jobs"].futures
@@ -1126,14 +1100,12 @@ def ai_overview():
     if callable(prefetch):
         prefetch(
             [
-                ("ai_workflow_executions", {"college_id": cid}),
                 ("background_jobs", {"college_id": cid}),
                 ("document_embeddings", {"college_id": cid}),
             ]
         )
     return jsonify(
         {
-            "executions": _clean_executions_for_college(cid),
             "jobs": _clean_jobs_for_college(cid),
             "vector_stats": _compute_vector_stats(cid),
         }
@@ -1143,7 +1115,7 @@ def ai_overview():
 @admin_bp.get("/ai/executions")
 @require_admin
 def list_ai_executions():
-    return jsonify({"executions": _clean_executions_for_college(_cid())})
+    return jsonify({"executions": []})
 
 
 @admin_bp.get("/jobs")

@@ -1,15 +1,13 @@
-"""LangGraph workflow: Role-specific Interview Preparation Plan."""
+"""Lightweight AI pipeline: Role-specific Interview Preparation Plan."""
 
 from __future__ import annotations
 
 from typing import Any, TypedDict
 
-from langgraph.graph import END, StateGraph
-
 from app.ai.llm.gemini_client import LLMGateway
 from app.ai.prompts.templates import INTERVIEW_PREP_PROMPT
 from app.ai.schemas.models import InterviewPrepOutput
-from app.repositories import RepositoryRegistry, utc_now_iso
+from app.repositories import RepositoryRegistry
 
 
 class InterviewPrepState(TypedDict, total=False):
@@ -68,20 +66,16 @@ def build_interview_prep_graph(
                     "student_id": student_id,
                     "ats_score": 0,
                     "interview_prep": state["prep_plan"],
-                    "workflow_execution_id": state["execution_id"],
+                    "workflow_execution_id": None,
                 },
             )
-        repos.ai_executions.update_by_id(
-            college_id,
-            state["execution_id"],
-            {"status": "completed", "completed_at": utc_now_iso()},
-        )
         return {}
 
-    graph = StateGraph(InterviewPrepState)
-    graph.add_node("generate_plan", generate_plan)
-    graph.add_node("save_plan", save_plan)
-    graph.set_entry_point("generate_plan")
-    graph.add_edge("generate_plan", "save_plan")
-    graph.add_edge("save_plan", END)
-    return graph.compile()
+    class _Pipeline:
+        def invoke(self, initial_state: InterviewPrepState) -> dict[str, Any]:
+            st: dict[str, Any] = dict(initial_state)
+            st.update(generate_plan(st))
+            save_plan(st)
+            return st
+
+    return _Pipeline()

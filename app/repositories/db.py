@@ -906,7 +906,16 @@ class SupabaseStore(DatabaseStore):
             resp = query.execute()
             rows = list(resp.data or [])
             with self._cache_lock:
-                self._ttl_cache.setdefault(table, {})[key] = (
+                tbl_cache = self._ttl_cache.setdefault(table, {})
+                if len(tbl_cache) >= 64:
+                    expired_keys = [
+                        k for k, (ts, _) in tbl_cache.items() if (time.monotonic() - ts) >= self._cache_ttl
+                    ]
+                    for k in expired_keys:
+                        tbl_cache.pop(k, None)
+                    if len(tbl_cache) >= 64:
+                        tbl_cache.clear()
+                tbl_cache[key] = (
                     time.monotonic(),
                     [dict(r) for r in rows],
                 )

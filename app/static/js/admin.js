@@ -19,7 +19,7 @@
     jds: "Job Description Management",
     drives: "Placement Drives",
     applications: "Applications",
-    ai_screening: "AI Resume Screening (LangGraph)",
+    ai_screening: "AI Resume Screening",
     shortlisting: "Candidate Shortlisting",
     rounds: "Rounds & Scheduling",
     documents: "Documents & Resources",
@@ -1527,42 +1527,32 @@
   // ==================== 8. AI RESUME SCREENING ====================
   async function renderAIScreening(container) {
     const overview = await PM.request("/api/admin/ai/overview");
-    const executions = overview.executions || [];
     const jobs = overview.jobs || [];
     const vStats = overview.vector_stats || {};
     const cleanJobs = jobs.filter((j) => j.status !== "running" && j.status !== "queued");
-    const cleanExecs = executions.filter((ex) => ex.status !== "running");
     container.innerHTML = `
       <div class="card">
         <div class="card-header">
-          <h3 class="card-title">LangChain + FAISS Semantic Resume Search</h3>
-          <span class="badge badge-blue">Indexed Resumes: ${vStats.resumes?.indexed_documents || 0} (${vStats.resumes?.total_vectors || 0} chunks)</span>
+          <h3 class="card-title">Semantic Resume Search</h3>
+          <span class="badge badge-blue">Indexed Resumes: ${vStats.resumes?.indexed_documents || 0}</span>
         </div>
         <p style="font-size:0.85rem;color:var(--slate-600);margin:0 0 12px;">
-          Student resumes are embedded on upload and ATS scores are computed &amp; HMAC-verified automatically when students apply to each drive. Use semantic search below across persisted resume embeddings.
+          Student resumes are embedded once on upload and ATS scores are computed &amp; HMAC-verified automatically when students apply. Search across persisted resume embeddings below.
         </p>
         <div class="filter-bar">
-          <input id="faiss-query" type="search" placeholder="Search skills/projects semantically (e.g. Python Flask LangGraph RAG)..." style="flex:1;min-width:260px;">
+          <input id="faiss-query" type="search" placeholder="Search skills/projects semantically (e.g. Python Flask SQL RAG)..." style="flex:1;min-width:260px;">
           <button id="faiss-search-btn" class="btn btn-primary btn-sm">Semantic Search</button>
         </div>
         <div id="faiss-results"></div>
       </div>
-      <div class="grid-2">
+      ${cleanJobs.length ? `
         <div class="card">
-          <div class="card-header"><h3 class="card-title">Background Screening Jobs</h3></div>
+          <div class="card-header"><h3 class="card-title">Recent Background Jobs</h3></div>
           <div class="table-wrap"><table>
             <thead><tr><th>Type</th><th>Status</th><th>Attempts</th><th>Result / Error</th></tr></thead>
-            <tbody>${cleanJobs.map((j) => `<tr><td>${PM.escapeHtml(j.job_type)}</td><td><span class="${PM.badgeClass(j.status)}">${PM.escapeHtml(j.status)}</span></td><td>${j.attempts}</td><td>${PM.escapeHtml(j.error_message || JSON.stringify(j.result))}</td></tr>`).join("") || '<tr><td colspan="4">No jobs yet.</td></tr>'}</tbody>
+            <tbody>${cleanJobs.map((j) => `<tr><td>${PM.escapeHtml(j.job_type)}</td><td><span class="${PM.badgeClass(j.status)}">${PM.escapeHtml(j.status)}</span></td><td>${j.attempts}</td><td>${PM.escapeHtml(j.error_message || JSON.stringify(j.result))}</td></tr>`).join("")}</tbody>
           </table></div>
-        </div>
-        <div class="card">
-          <div class="card-header"><h3 class="card-title">LangGraph Execution Audit</h3></div>
-          <div class="table-wrap"><table>
-            <thead><tr><th>Workflow</th><th>Status</th><th>Model</th><th>Started</th></tr></thead>
-            <tbody>${cleanExecs.slice(0, 15).map((ex) => `<tr><td>${PM.escapeHtml(ex.workflow_name)}</td><td><span class="${PM.badgeClass(ex.status)}">${PM.escapeHtml(ex.status)}</span></td><td>${PM.escapeHtml(ex.model_name)}</td><td>${PM.formatDate(ex.started_at)}</td></tr>`).join("") || '<tr><td colspan="4">No executions yet.</td></tr>'}</tbody>
-          </table></div>
-        </div>
-      </div>
+        </div>` : ""}
     `;
     $("faiss-search-btn").addEventListener("click", async (e) => {
       const btn = e.currentTarget;

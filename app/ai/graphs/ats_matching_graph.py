@@ -1,16 +1,14 @@
-"""LangGraph workflow: Multi-step ATS Screening & Skill-Gap Analysis."""
+"""Lightweight AI pipeline: Multi-step ATS Screening & Skill-Gap Analysis."""
 
 from __future__ import annotations
 
 from typing import Any, TypedDict
 
-from langgraph.graph import END, StateGraph
-
 from app.ai.embeddings.semantic import SemanticMatcher
 from app.ai.llm.gemini_client import LLMGateway
 from app.ai.prompts.templates import ATS_SCREENING_PROMPT
 from app.ai.schemas.models import ATSAssessmentOutput
-from app.repositories import RepositoryRegistry, utc_now_iso
+from app.repositories import RepositoryRegistry
 from app.security import sign_ats_score, verify_ats_score
 from app.services.drive_service import DEFAULT_ATS_WEIGHTS
 
@@ -62,15 +60,6 @@ def build_ats_matching_graph(
             and int(existing.get("jd_version", 1)) == jd_version
             and verify_ats_score(existing, college_id=college_id)
         ):
-            repos.ai_executions.update_by_id(
-                college_id,
-                state["execution_id"],
-                {
-                    "status": "skipped_cached",
-                    "completed_at": utc_now_iso(),
-                    "metadata": {"cached_assessment_id": existing["id"]},
-                },
-            )
             return {"skip_cached": True, "saved_assessment": existing}
 
         elig = drive_service.evaluate_student_eligibility(
@@ -207,7 +196,7 @@ def build_ats_matching_graph(
                 "score_source": state.get("computed_stage") or "ats_screening",
                 "disclaimer": "ATS score represents resume-to-JD compatibility, not final selection probability.",
             },
-            "workflow_execution_id": state["execution_id"],
+            "workflow_execution_id": None,
         }
         if existing:
             saved = repos.ai_assessments.update_by_id(
@@ -223,34 +212,22 @@ def build_ats_matching_graph(
                     college_id, app["id"], {"status": "under_screening"}
                 )
 
-        repos.ai_executions.update_by_id(
-            college_id,
-            state["execution_id"],
-            {"status": "completed", "completed_at": utc_now_iso()},
-        )
         return {"saved_assessment": saved or {}}
 
-    graph = StateGraph(ATSMatchingState)
-    graph.add_node("load_and_check_cache", load_and_check_cache)
-    graph.add_node("compute_semantic", compute_semantic)
-    graph.add_node("evaluate_ats", evaluate_ats)
-    graph.add_node("validate_evidence_and_score", validate_evidence_and_score)
-    graph.add_node("handle_unreadable", handle_unreadable)
-    graph.add_node("save_assessment", save_assessment)
+    class _Pipeline:
+        def invoke(self, initial_state: ATSMatchingState) -> dict[str, Any]:
+            st: dict[str, Any] = dict(initial_state)
+            st.update(load_and_check_cache(st))
+            branch = route_after_eligibility(st)
+            if branch == "done":
+                return st
+            if branch == "ineligible_or_unreadable":
+                st.update(handle_unreadable(st))
+            else:
+                st.update(compute_semantic(st))
+                st.update(evaluate_ats(st))
+                st.update(validate_evidence_and_score(st))
+            st.update(save_assessment(st))
+            return st
 
-    graph.set_entry_point("load_and_check_cache")
-    graph.add_conditional_edges(
-        "load_and_check_cache",
-        route_after_eligibility,
-        {
-            "done": END,
-            "ineligible_or_unreadable": "handle_unreadable",
-            "semantic_match": "compute_semantic",
-        },
-    )
-    graph.add_edge("compute_semantic", "evaluate_ats")
-    graph.add_edge("evaluate_ats", "validate_evidence_and_score")
-    graph.add_edge("validate_evidence_and_score", "save_assessment")
-    graph.add_edge("handle_unreadable", "save_assessment")
-    graph.add_edge("save_assessment", END)
-    return graph.compile()
+    return _Pipeline()

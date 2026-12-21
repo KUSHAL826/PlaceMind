@@ -1,16 +1,14 @@
-"""LangGraph workflow: Career Recommendations across eligible open placement drives."""
+"""Lightweight AI pipeline: Career Recommendations across eligible open placement drives."""
 
 from __future__ import annotations
 
 import json
 from typing import Any, TypedDict
 
-from langgraph.graph import END, StateGraph
-
 from app.ai.llm.gemini_client import LLMGateway
 from app.ai.prompts.templates import CAREER_RECOMMENDATION_PROMPT
 from app.ai.schemas.models import CareerRecommendationOutput
-from app.repositories import RepositoryRegistry, utc_now_iso
+from app.repositories import RepositoryRegistry
 
 
 class CareerRecommendationState(TypedDict, total=False):
@@ -95,31 +93,14 @@ def build_career_recommendation_graph(
     def complete_empty(state: CareerRecommendationState) -> dict[str, Any]:
         return {"recommendations": []}
 
-    def finalize_execution(state: CareerRecommendationState) -> dict[str, Any]:
-        repos.ai_executions.update_by_id(
-            state["college_id"],
-            state["execution_id"],
-            {
-                "status": "completed",
-                "completed_at": utc_now_iso(),
-                "metadata": {"recommendation_count": len(state.get("recommendations", []))},
-            },
-        )
-        return {}
+    class _Pipeline:
+        def invoke(self, initial_state: CareerRecommendationState) -> dict[str, Any]:
+            st: dict[str, Any] = dict(initial_state)
+            st.update(load_and_filter_drives(st))
+            if route_if_drives(st) == "empty":
+                st.update(complete_empty(st))
+            else:
+                st.update(rank_and_explain(st))
+            return st
 
-    graph = StateGraph(CareerRecommendationState)
-    graph.add_node("load_and_filter_drives", load_and_filter_drives)
-    graph.add_node("rank_and_explain", rank_and_explain)
-    graph.add_node("complete_empty", complete_empty)
-    graph.add_node("finalize_execution", finalize_execution)
-
-    graph.set_entry_point("load_and_filter_drives")
-    graph.add_conditional_edges(
-        "load_and_filter_drives",
-        route_if_drives,
-        {"empty": "complete_empty", "recommend": "rank_and_explain"},
-    )
-    graph.add_edge("rank_and_explain", "finalize_execution")
-    graph.add_edge("complete_empty", "finalize_execution")
-    graph.add_edge("finalize_execution", END)
-    return graph.compile()
+    return _Pipeline()

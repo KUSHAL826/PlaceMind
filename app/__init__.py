@@ -8,9 +8,9 @@ import time
 from typing import Any
 
 from flask import Flask, jsonify, request
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from app.ai.llm.gemini_client import GeminiLangChainGateway, LLMGateway
-from app.ai.vectorstore import FAISSVectorStoreManager
 from app.config import Config, load_environment
 from app.repositories import (
     RepositoryRegistry,
@@ -87,6 +87,8 @@ def create_app(
         static_folder="static",
     )
     app.config.update(cfg.to_flask_mapping())
+    if cfg.APP_ENV == "production":
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
     if cfg.APP_ENV != "testing":
         app.config.setdefault("SEND_FILE_MAX_AGE_DEFAULT", 300)
 
@@ -101,10 +103,15 @@ def create_app(
         model_name=cfg.GEMINI_MODEL,
         embedding_model_name=cfg.GEMINI_EMBEDDING_MODEL,
     )
-    faiss_manager = FAISSVectorStoreManager(
-        index_dir=cfg.FAISS_INDEX_DIR,
-        gateway=gateway,
-    )
+    # In production (Render Free Tier), rely solely on DB document_embeddings to eliminate FAISS RAM/disk overhead
+    faiss_manager = None
+    if cfg.APP_ENV != "production":
+        from app.ai.vectorstore import FAISSVectorStoreManager
+
+        faiss_manager = FAISSVectorStoreManager(
+            index_dir=cfg.FAISS_INDEX_DIR,
+            gateway=gateway,
+        )
 
     notif_svc = NotificationService(repos)
     job_svc = BackgroundJobService(repos)

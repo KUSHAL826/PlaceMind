@@ -19,7 +19,7 @@ def ensure_csrf_token() -> str:
 
 
 def verify_csrf_token() -> bool:
-    """Verify CSRF token and optional same-origin header for state-changing requests."""
+    """Verify CSRF token and same-origin Origin/Referer header for state-changing requests."""
     origin = request.headers.get("Origin")
     if origin:
         parsed_origin = urlparse(origin)
@@ -29,6 +29,16 @@ def verify_csrf_token() -> bool:
             or parsed_origin.netloc.lower() != parsed_host.netloc.lower()
         ):
             return False
+    else:
+        referer = request.headers.get("Referer")
+        if referer:
+            parsed_ref = urlparse(referer)
+            parsed_host = urlparse(request.host_url)
+            if (
+                parsed_ref.scheme.lower() != parsed_host.scheme.lower()
+                or parsed_ref.netloc.lower() != parsed_host.netloc.lower()
+            ):
+                return False
 
     expected = session.get("_csrf_token")
     if not expected:
